@@ -99,6 +99,7 @@ func Start(binaryPath, configPath string, force bool) error {
 
 	// Build command
 	cmd := exec.Command(binaryPath, "-c", configPath)
+	cmd.Env = xmrigEnv(os.Environ(), runtime.GOOS)
 	cmd.Stdout = logHandle
 	cmd.Stderr = logHandle
 	cmd.Dir = filepath.Dir(binaryPath)

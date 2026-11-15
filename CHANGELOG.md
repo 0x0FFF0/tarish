@@ -6,6 +6,11 @@ All notable changes to tarish will be documented in this file.
 
 Sleep prevention work below remains unreleased from earlier development.
 
+## [v1.1.3]
+
+### Fixed
+- Set `HWLOC_DARWIN_CPUKINDS_FROM_SYSCTL=1` when launching xmrig on macOS so hwloc 2.12.1 does not hang during topology detection on Apple M6 / macOS 27
+
 ## [v1.1.2]
 
 ### Added

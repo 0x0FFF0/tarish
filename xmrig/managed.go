@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -299,6 +300,7 @@ func StartOwned(binaryPath, configPath string) (int, error) {
 	}
 
 	cmd := exec.Command(binaryPath, "-c", configPath)
+	cmd.Env = xmrigEnv(os.Environ(), runtime.GOOS)
 	cmd.Stdout = logHandle
 	cmd.Stderr = logHandle
 	cmd.Dir = filepath.Dir(binaryPath)
