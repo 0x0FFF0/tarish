@@ -136,63 +136,40 @@ func normalizeModel(raw string) string {
 	return model
 }
 
+// appleModelPattern matches an M-series generation token such as "m1" in
+// "apple_m1_pro" or "m6" in "apple_m6". Underscores are word characters, so
+// \b cannot be used here.
+var appleModelPattern = regexp.MustCompile(`(?:^|_)m(\d{1,2})(?:_|$)`)
+
+// appleFamily returns the normalized family for an Apple M-series model,
+// e.g. "apple_m3_pro" for "Apple M3 Pro".
+func appleFamily(modelLower string) (string, bool) {
+	match := appleModelPattern.FindStringSubmatch(modelLower)
+	if match == nil {
+		return "", false
+	}
+
+	family := "apple_m" + match[1]
+	switch {
+	case strings.Contains(modelLower, "ultra"):
+		return family + "_ultra", true
+	case strings.Contains(modelLower, "max"):
+		return family + "_max", true
+	case strings.Contains(modelLower, "pro"):
+		return family + "_pro", true
+	}
+	return family, true
+}
+
 // determineFamily extracts the CPU family from the model
 func determineFamily(model string) string {
 	modelLower := strings.ToLower(model)
 
-	// Apple Silicon detection
-	if strings.Contains(modelLower, "apple") || strings.Contains(modelLower, "m1") ||
-		strings.Contains(modelLower, "m2") || strings.Contains(modelLower, "m3") ||
-		strings.Contains(modelLower, "m4") {
-
-		// Determine specific Apple chip family
-		if strings.Contains(modelLower, "m1") {
-			if strings.Contains(modelLower, "ultra") {
-				return "apple_m1_ultra"
-			}
-			if strings.Contains(modelLower, "max") {
-				return "apple_m1_max"
-			}
-			if strings.Contains(modelLower, "pro") {
-				return "apple_m1_pro"
-			}
-			return "apple_m1"
-		}
-		if strings.Contains(modelLower, "m2") {
-			if strings.Contains(modelLower, "ultra") {
-				return "apple_m2_ultra"
-			}
-			if strings.Contains(modelLower, "max") {
-				return "apple_m2_max"
-			}
-			if strings.Contains(modelLower, "pro") {
-				return "apple_m2_pro"
-			}
-			return "apple_m2"
-		}
-		if strings.Contains(modelLower, "m3") {
-			if strings.Contains(modelLower, "ultra") {
-				return "apple_m3_ultra"
-			}
-			if strings.Contains(modelLower, "max") {
-				return "apple_m3_max"
-			}
-			if strings.Contains(modelLower, "pro") {
-				return "apple_m3_pro"
-			}
-			return "apple_m3"
-		}
-		if strings.Contains(modelLower, "m4") {
-			if strings.Contains(modelLower, "ultra") {
-				return "apple_m4_ultra"
-			}
-			if strings.Contains(modelLower, "max") {
-				return "apple_m4_max"
-			}
-			if strings.Contains(modelLower, "pro") {
-				return "apple_m4_pro"
-			}
-			return "apple_m4"
+	// Apple Silicon detection. Match "apple" anywhere or an M-series token so
+	// new generations (M5, M6, ...) are recognized without further changes.
+	if strings.Contains(modelLower, "apple") || appleModelPattern.MatchString(modelLower) {
+		if family, ok := appleFamily(modelLower); ok {
+			return family
 		}
 		return "apple"
 	}

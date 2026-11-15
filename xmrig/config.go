@@ -58,7 +58,8 @@ var listenPort = func(host string, port int) (net.Listener, error) {
 }
 
 // SelectConfig finds the most appropriate config file for the detected CPU.
-// If no static config file matches, it generates a generic config based on core count.
+// If no static config file matches, it logs an error and generates a generic
+// config based on core count so mining can still proceed.
 func SelectConfig(cpuInfo *cpu.Info, configsPath string) (string, error) {
 	// List of config file candidates in priority order
 	candidates := buildConfigCandidates(cpuInfo)
@@ -68,9 +69,27 @@ func SelectConfig(cpuInfo *cpu.Info, configsPath string) (string, error) {
 		if _, err := os.Stat(configPath); err == nil {
 			return configPath, nil
 		}
+
+		// The config may be embedded in a newer tarish binary while the
+		// on-disk configs directory is from an older install (auto-update
+		// only replaces the binary). Extract it so new CPU configs take
+		// effect without requiring a reinstall.
+		if data, err := embedded.GetEmbeddedConfig(candidate); err == nil {
+			if err := os.MkdirAll(configsPath, 0755); err == nil {
+				if err := os.WriteFile(configPath, data, 0644); err == nil {
+					return configPath, nil
+				}
+			}
+		}
 	}
 
-	// No static config found — generate a generic one based on core count
+	// No static config found. This is an operational error: the detected CPU
+	// has no tuned config in this tarish build. Log it to stderr (captured by
+	// the launchd/systemd/daemon logs) and fall back to a generated config so
+	// the miner still starts.
+	fmt.Fprintf(os.Stderr,
+		"[ERROR] no config found for CPU %q (family: %s) in %s; tried %s; falling back to a generated generic config for %d cores\n",
+		cpuInfo.RawModel, cpuInfo.Family, configsPath, strings.Join(candidates, ", "), cpuInfo.Cores)
 	fmt.Printf("  No static config found, generating generic config for %d cores...\n", cpuInfo.Cores)
 	genericPath, err := generateGenericConfig(cpuInfo, configsPath)
 	if err != nil {

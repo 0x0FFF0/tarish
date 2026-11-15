@@ -217,6 +217,10 @@ Tarish includes optimized configurations for popular CPUs:
 - M3 Max (`m3max.json`)
 - M4 (`m4.json`)
 - M4 Pro (`m4pro.json`)
+- M5 (`m5.json`)
+- M5 Pro (`m5pro.json`)
+- M5 Max (`m5max.json`)
+- M6 (`m6.json`)
 
 ### AMD Ryzen
 - Ryzen 9 5900X (`5900x.json`)
@@ -286,6 +290,10 @@ Available configs:
   - m3pro.json
   - m4.json
   - m4pro.json
+  - m5.json
+  - m5max.json
+  - m5pro.json
+  - m6.json
   - 5900x.json
   - 7950x.json
   - 9950x.json
