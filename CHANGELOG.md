@@ -4,11 +4,13 @@ All notable changes to tarish will be documented in this file.
 
 ## [Unreleased]
 
+Sleep prevention work below remains unreleased from earlier development.
+
+## [v1.1.2]
+
 ### Added
 - Apple M5, M5 Pro, M5 Max, and M6 configs (`m5.json`, `m5pro.json`, `m5max.json`, `m6.json`)
 - Missing CPU configs are now extracted from the embedded assets, and a `[ERROR]` is logged when no config exists for the detected CPU
-
-Sleep prevention work below remains unreleased from earlier development.
 
 ## [v1.1.1]
 
