@@ -120,8 +120,55 @@ func Save(cfg *Config) error {
 		return err
 	}
 
+	// Write a temp file and rename it over the config, so a daemon reading
+	// the config at the same moment never sees a truncated file.
 	path := filepath.Join(dir, configFileName)
-	return os.WriteFile(path, data, 0644)
+	tmp, err := os.CreateTemp(dir, ".tmp-"+configFileName+"-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	if err := tmp.Chmod(0644); err != nil {
+		tmp.Close()
+		os.Remove(tmpName)
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		os.Remove(tmpName)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		os.Remove(tmpName)
+		return err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		os.Remove(tmpName)
+		return err
+	}
+	return nil
+}
+
+// loadChecked is Load for long-running daemons: it fails instead of falling
+// back to defaults when the config exists but can't be read or parsed, so a
+// bad read isn't mistaken for "server communication turned off".
+func loadChecked() (*Config, error) {
+	path, err := configPath()
+	if err != nil {
+		return nil, err
+	}
+	data, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return Load(), nil // no config yet (or only the legacy one)
+	}
+	if err != nil {
+		return nil, err
+	}
+	var cfg Config
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		return nil, fmt.Errorf("parse %s: %w", path, err)
+	}
+	return &cfg, nil
 }
 
 // SetAutoUpdate persists the auto-update preference
@@ -238,6 +285,21 @@ func IsServerEnabled() bool {
 		return serverEnabledDefault(cfg)
 	}
 	return *cfg.ServerEnabled
+}
+
+// ServerSettings returns whether server communication is enabled and the
+// server URL, or an error when the config can't be read right now. Unlike
+// IsServerEnabled and GetServerURL it never reports defaults for a failed read.
+func ServerSettings() (enabled bool, url string, err error) {
+	cfg, err := loadChecked()
+	if err != nil {
+		return false, "", err
+	}
+	enabled = serverEnabledDefault(cfg)
+	if cfg.ServerEnabled != nil {
+		enabled = *cfg.ServerEnabled
+	}
+	return enabled, cfg.ServerURL, nil
 }
 
 // SetServerEnabled persists the miner-to-server communication preference.

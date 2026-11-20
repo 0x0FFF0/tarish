@@ -163,8 +163,7 @@ func detectLANIP() string {
 			continue
 		}
 		// Skip common VPN/tunnel interface names
-		name := iface.Name
-		if isVPNInterface(name) {
+		if xmrig.IsVPNInterface(iface.Name) {
 			continue
 		}
 
@@ -190,16 +189,6 @@ func detectLANIP() string {
 		}
 	}
 	return fallback
-}
-
-func isVPNInterface(name string) bool {
-	prefixes := []string{"tun", "tap", "utun", "wg", "tailscale", "nordlynx", "proton", "mullvad"}
-	for _, p := range prefixes {
-		if len(name) >= len(p) && name[:len(p)] == p {
-			return true
-		}
-	}
-	return false
 }
 
 func isPrivateIP(ip net.IP) bool {

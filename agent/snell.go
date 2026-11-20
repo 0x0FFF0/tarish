@@ -9,12 +9,11 @@ import (
 	"strings"
 	"time"
 
-	"tarish/config"
 	"tarish/proxy"
 	"tarish/snellspec"
 )
 
-func pollSnellLoop(stop <-chan struct{}) {
+func pollSnellLoop(stop <-chan struct{}, serverURL string) {
 	agentID := readAgentID()
 	if agentID == "" {
 		return
@@ -27,13 +26,11 @@ func pollSnellLoop(stop <-chan struct{}) {
 		case <-stop:
 			return
 		case <-ticker.C:
-			if !config.IsServerEnabled() {
+			url, stopReason, _ := serverTarget(serverURL)
+			if stopReason != "" {
 				return
 			}
-			serverURL := config.GetServerURL()
-			if serverURL == "" {
-				return
-			}
+			serverURL = url
 			checkPendingSnell(client, serverURL, agentID)
 		}
 	}

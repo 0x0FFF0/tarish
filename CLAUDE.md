@@ -48,13 +48,13 @@ Single Go test: `go test ./xmrig -run TestSelectConfig` (or the equivalent under
 
 ## Architecture notes that span files
 
-**Daemonization via hidden subcommands.** `tarish start` calls `exec.Command(self, "_agent-daemon")` and `exec.Command(self, "_update-daemon")` with `Setpgid: true`. Those hidden commands are dispatched in `main.go` before normal command parsing and never appear in help. PID files live in `~/.local/share/tarish/`; daemon logs go to `~/.local/share/tarish/log/`.
+**Daemonization via hidden subcommands.** `tarish start` calls `exec.Command(self, "_agent-daemon")` and `exec.Command(self, "_update-daemon")` with `Setpgid: true`. Those hidden commands are dispatched in `main.go` before normal command parsing and never appear in help. The `_miner-daemon` supervisor re-runs `agent.EnsureDaemon()` every minute, so a dead agent comes back on its own; `tarish stop` therefore stops the supervisor before the agent. PID files live in `~/.local/share/tarish/`; daemon logs go to `~/.local/share/tarish/log/`.
 
 **Embedded assets must stay in tree.** `main.go` declares `//go:embed bin configs` — `bin/<version>/xmrig_<os>_<arch>` and `configs/*.json` are part of the build. `embedded/assets.go` extracts them at install or first run. Do not move these directories.
 
 **User-context resolution under sudo.** `userctx.HomeDir()` resolves the *owning* user's home even when invoked as root via sudo (reads `SUDO_USER`/`TARISH_USER`/`TARISH_HOME`). Anything that touches config, PID files, or logs goes through `userctx` or `config.ConfigDir()` — don't call `os.UserHomeDir()` directly for state paths or you'll write to `/root` under sudo.
 
-**Runtime config rewrite.** `xmrig.PrepareRuntimeConfig` reads the selected static config from `configs/`, injects `api.id = "<short-cpu>-0"` and `worker-id = "<local-ip-with-dashes>"`, applies TLS pool settings from `config.IsTLSXmrigProxyEnabled()`, picks an available HTTP API port, and writes the result to `<share>/log/xmrig_runtime.json`. The agent and `tarish status` read port + access-token from that runtime file via `GetHTTPConfigFromRuntime`.
+**Runtime config rewrite.** `xmrig.PrepareRuntimeConfig` reads the selected static config from `configs/`, injects `api.id = "<short-cpu>-0"` and `worker-id = "<local-ip-with-dashes>"` (the server keys miners on worker-id, so when no private LAN address on a non-VPN interface is visible, e.g. a restart during a network outage, the previous runtime file's worker-id is kept), applies TLS pool settings from `config.IsTLSXmrigProxyEnabled()`, picks an available HTTP API port, and writes the result to `<share>/log/xmrig_runtime.json`. The agent and `tarish status` read port + access-token from that runtime file via `GetHTTPConfigFromRuntime`.
 
 **Pool endpoints are hardcoded.** `xmrig/config.go` defines `TLSPoolURL`, `TLSFingerprint`, `NonTLSPoolURL`. Changing them changes where every miner connects.
 

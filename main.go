@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 
 	"tarish/agent"
 	"tarish/config"
@@ -24,6 +25,10 @@ var assets embed.FS
 
 // Version is set at build time
 var Version = "dev"
+
+// agentWatchInterval is how often the miner supervisor checks that the agent
+// daemon is still running.
+const agentWatchInterval = time.Minute
 
 func main() {
 	// Initialize embedded assets
@@ -60,6 +65,7 @@ func main() {
 			os.Exit(1)
 		}
 		startAgentDaemonIfPossible()
+		go superviseAgent()
 		proxy.RunDaemon()
 		return
 	}
@@ -240,12 +246,13 @@ func handleStart() {
 }
 
 func handleStop() {
-	// Stop agent daemon
-	agent.StopDaemon()
-
 	update.StopDaemon()
 
-	if err := proxy.StopSupervisor(); err != nil {
+	// Stop the supervisor before the agent: it restarts an agent it finds
+	// missing, so stopping the agent first could bring it straight back.
+	err := proxy.StopSupervisor()
+	agent.StopDaemon()
+	if err != nil {
 		fmt.Printf("Error: %v\n", err)
 		os.Exit(1)
 	}
@@ -362,6 +369,20 @@ func handleStatus() {
 func startAgentDaemonIfPossible() {
 	if err := agent.RestartDaemon(); err != nil {
 		fmt.Printf("Warning: failed to start agent daemon: %v\n", err)
+	}
+}
+
+// superviseAgent runs inside the miner supervisor and restarts the agent
+// daemon whenever it isn't running. Without it, an agent that exits leaves
+// xmrig mining while the host drops off the dashboard until the next start.
+func superviseAgent() {
+	for range time.Tick(agentWatchInterval) {
+		started, err := agent.EnsureDaemon()
+		if err != nil {
+			fmt.Printf("[supervisor] failed to restart agent daemon: %v\n", err)
+		} else if started {
+			fmt.Println("[supervisor] agent daemon was not running, restarted it")
+		}
 	}
 }
 

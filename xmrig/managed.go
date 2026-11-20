@@ -39,9 +39,10 @@ func PrepareManagedRuntime(configPath string, cpuInfo *cpu.Info, opts ManagedOpt
 		return "", fmt.Errorf("failed to parse config: %w", err)
 	}
 
+	runtimePath := runtimePathFor(opts)
 	shortName := getShortCPUName(cpuInfo.Family)
 	apiID := shortName + "-0"
-	workerID := buildWorkerID()
+	workerID := buildWorkerID(previousWorkerID(runtimePath))
 	apiSection, ok := raw["api"].(map[string]interface{})
 	if !ok {
 		apiSection = make(map[string]interface{})
@@ -72,7 +73,6 @@ func PrepareManagedRuntime(configPath string, cpuInfo *cpu.Info, opts ManagedOpt
 
 	raw["log-file"] = GetLogFile()
 
-	runtimePath := runtimePathFor(opts)
 	if err := os.MkdirAll(filepath.Dir(runtimePath), 0o700); err != nil {
 		return "", fmt.Errorf("failed to create runtime dir: %w", err)
 	}

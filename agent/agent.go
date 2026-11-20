@@ -78,8 +78,8 @@ func RunDaemon() {
 	// Fast config-poll loop: checks for pending overrides every 3s so
 	// dashboard config edits are applied almost immediately.
 	stopPoll := make(chan struct{})
-	go pollConfigLoop(stopPoll)
-	go pollSnellLoop(stopPoll)
+	go pollConfigLoop(stopPoll, serverURL)
+	go pollSnellLoop(stopPoll, serverURL)
 
 	ticker := time.NewTicker(heartbeatInterval)
 	defer ticker.Stop()
@@ -87,24 +87,57 @@ func RunDaemon() {
 	for {
 		select {
 		case <-ticker.C:
-			if !config.IsServerEnabled() {
-				fmt.Println("[agent] server communication disabled, exiting")
+			url, stop, err := serverTarget(serverURL)
+			if err != nil {
+				fmt.Printf("[agent] could not read config, keeping %s: %v\n", serverURL, err)
+			}
+			if stop != "" {
+				fmt.Printf("[agent] %s, exiting\n", stop)
 				close(stopPoll)
 				return
 			}
-			currentServerURL := config.GetServerURL()
-			if currentServerURL == "" {
-				fmt.Println("[agent] server URL removed, exiting")
-				close(stopPoll)
-				return
-			}
-			sendReport(cpuInfo, currentServerURL)
+			serverURL = url
+			sendReport(cpuInfo, serverURL)
 		case <-sig:
 			fmt.Println("[agent] received signal, shutting down")
 			close(stopPoll)
 			return
 		}
 	}
+}
+
+// serverTarget re-reads the server settings for an agent that is already
+// running. stop is non-empty only when communication was turned off or the
+// URL removed. If the config can't be read this time (say another tarish
+// process is rewriting it) it keeps last and returns the error, so one bad
+// read never stops the agent for good.
+func serverTarget(last string) (url, stop string, err error) {
+	enabled, url, err := config.ServerSettings()
+	if err != nil {
+		return last, "", err
+	}
+	if !enabled {
+		return "", "server communication disabled", nil
+	}
+	if url == "" {
+		return "", "server URL removed", nil
+	}
+	return url, "", nil
+}
+
+// EnsureDaemon starts the agent daemon when server communication is on and no
+// agent is running, and reports whether it started one. The miner supervisor
+// calls it periodically, so an agent that exited or was killed comes back on
+// its own instead of leaving a mining host off the dashboard.
+func EnsureDaemon() (bool, error) {
+	enabled, url, err := config.ServerSettings()
+	if err != nil || !enabled || url == "" {
+		return false, nil
+	}
+	if _, running := IsDaemonRunning(); running {
+		return false, nil
+	}
+	return true, startDaemonProcess()
 }
 
 // StartDaemon spawns the agent daemon as a background process.
@@ -177,10 +210,11 @@ func startDaemonProcess() error {
 		return err
 	}
 
+	pid := cmd.Process.Pid
 	go func() {
 		cmd.Wait()
 		logFile.Close()
-		os.Remove(daemonPIDFile())
+		removeDaemonPIDIf(pid)
 	}()
 
 	fmt.Printf("Agent: reporting to %s (pid %d)\n", serverURL, cmd.Process.Pid)
@@ -283,7 +317,7 @@ func readAgentID() string {
 // pollConfigLoop polls the server for pending config overrides every few
 // seconds so that dashboard edits are applied almost immediately instead
 // of waiting for the next 30s heartbeat.
-func pollConfigLoop(stop <-chan struct{}) {
+func pollConfigLoop(stop <-chan struct{}, serverURL string) {
 	agentID := readAgentID()
 	if agentID == "" {
 		fmt.Println("[agent] config-poll: cannot determine miner ID, skipping")
@@ -300,13 +334,11 @@ func pollConfigLoop(stop <-chan struct{}) {
 		case <-stop:
 			return
 		case <-ticker.C:
-			if !config.IsServerEnabled() {
+			url, stopReason, _ := serverTarget(serverURL)
+			if stopReason != "" {
 				return
 			}
-			serverURL := config.GetServerURL()
-			if serverURL == "" {
-				return
-			}
+			serverURL = url
 			pendingURL := fmt.Sprintf("%s/api/miners/%s/config/pending", serverURL, agentID)
 			checkPendingConfig(client, pendingURL, serverURL, agentID)
 		}
@@ -467,6 +499,18 @@ func saveDaemonPID(pid int) error {
 		return err
 	}
 	return os.WriteFile(path, []byte(strconv.Itoa(pid)), 0644)
+}
+
+// removeDaemonPIDIf deletes the PID file only while it still names pid, so
+// reaping an old agent doesn't erase the record of the one that replaced it.
+func removeDaemonPIDIf(pid int) {
+	data, err := os.ReadFile(daemonPIDFile())
+	if err != nil {
+		return
+	}
+	if strings.TrimSpace(string(data)) == strconv.Itoa(pid) {
+		os.Remove(daemonPIDFile())
+	}
 }
 
 func isProcessAlive(pid int) bool {

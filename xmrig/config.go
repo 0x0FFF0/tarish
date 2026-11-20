@@ -670,10 +670,121 @@ func getShortCPUName(family string) string {
 	return family
 }
 
-// buildWorkerID returns the local IP address with dots replaced by dashes.
-func buildWorkerID() string {
-	ip := getLocalIP()
-	return strings.ReplaceAll(ip, ".", "-")
+// buildWorkerID returns this host's worker id: its LAN IPv4 address with dots
+// replaced by dashes. tarish-server keys miners on this id, and the supervisor
+// rewrites the runtime config on every miner restart, including the ones a
+// network failure triggers. So when no LAN address is visible right now (link
+// down, or the default route runs through a VPN/TUN interface such as a
+// 198.18.x fake-IP tunnel) it keeps prev, the id from the last runtime config,
+// instead of renaming the miner after a throwaway address.
+func buildWorkerID(prev string) string {
+	if ip := outboundLANIP(); ip != "" {
+		return strings.ReplaceAll(ip, ".", "-")
+	}
+	if usableWorkerID(prev) {
+		return prev
+	}
+	if ip := interfaceLANIP(); ip != "" {
+		return strings.ReplaceAll(ip, ".", "-")
+	}
+	return strings.ReplaceAll(getLocalIP(), ".", "-")
+}
+
+// usableWorkerID reports whether id names a real host address worth keeping:
+// not a placeholder, loopback, link-local, or benchmark-range (TUN fake-IP).
+func usableWorkerID(id string) bool {
+	ip := net.ParseIP(strings.ReplaceAll(strings.TrimSpace(id), "-", ".")).To4()
+	if ip == nil || ip.IsUnspecified() || ip.IsLoopback() || ip.IsLinkLocalUnicast() {
+		return false
+	}
+	return !benchmarkNet.Contains(ip)
+}
+
+// benchmarkNet is 198.18.0.0/15, which TUN-mode proxies use for fake IPs.
+var benchmarkNet = &net.IPNet{IP: net.IP{198, 18, 0, 0}, Mask: net.CIDRMask(15, 32)}
+
+// previousWorkerID reads api.worker-id from an existing runtime config.
+func previousWorkerID(runtimePath string) string {
+	data, err := os.ReadFile(runtimePath)
+	if err != nil {
+		return ""
+	}
+	var raw struct {
+		API struct {
+			WorkerID string `json:"worker-id"`
+		} `json:"api"`
+	}
+	if json.Unmarshal(data, &raw) != nil {
+		return ""
+	}
+	return strings.TrimSpace(raw.API.WorkerID)
+}
+
+// outboundLANIP returns the source address of the default route when it is a
+// private IPv4 address on a physical (non-VPN) interface, else "".
+var outboundLANIP = func() string {
+	conn, err := net.Dial("udp", "8.8.8.8:80")
+	if err != nil {
+		return ""
+	}
+	defer conn.Close()
+	addr, ok := conn.LocalAddr().(*net.UDPAddr)
+	if !ok {
+		return ""
+	}
+	for _, c := range lanCandidates() {
+		if c.Equal(addr.IP) {
+			return c.String()
+		}
+	}
+	return ""
+}
+
+// interfaceLANIP returns the first private IPv4 address on a physical
+// (non-VPN) interface, else "".
+var interfaceLANIP = func() string {
+	if c := lanCandidates(); len(c) > 0 {
+		return c[0].String()
+	}
+	return ""
+}
+
+// lanCandidates lists private IPv4 addresses on up, non-loopback, non-VPN
+// interfaces.
+func lanCandidates() []net.IP {
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return nil
+	}
+	var out []net.IP
+	for _, iface := range ifaces {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 || IsVPNInterface(iface.Name) {
+			continue
+		}
+		addrs, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, a := range addrs {
+			if ipNet, ok := a.(*net.IPNet); ok {
+				if ip := ipNet.IP.To4(); ip != nil && ip.IsPrivate() {
+					out = append(out, ip)
+				}
+			}
+		}
+	}
+	return out
+}
+
+// IsVPNInterface reports whether an interface name looks like a VPN or
+// tunnel device.
+func IsVPNInterface(name string) bool {
+	for _, p := range []string{"tun", "tap", "utun", "wg", "tailscale", "nordlynx", "proton", "mullvad"} {
+		if strings.HasPrefix(name, p) {
+			return true
+		}
+	}
+	return false
 }
 
 // getLocalIP returns the machine's preferred outbound IPv4 address.
