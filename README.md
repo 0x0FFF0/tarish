@@ -184,7 +184,7 @@ systemd-inhibit --list | grep tarish
 |---------|-------|-------------|
 | `install` | `i` | Install tarish to system |
 | `uninstall` | `un` | Remove tarish from system |
-| `update` | `u` | Update to latest version |
+| `update` | `u` | Update to latest version (also syncs bundled xmrig and configs) |
 | `start` | `st` | Start mining |
 | `stop` | `sp` | Stop mining |
 | `status` | - | Show mining status |

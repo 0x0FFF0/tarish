@@ -6,6 +6,9 @@ All notable changes to tarish will be documented in this file.
 
 Sleep prevention work below remains unreleased from earlier development.
 
+### Fixed
+- `tarish update` now re-extracts the bundled xmrig binaries and syncs bundled configs from the newly installed binary (hidden `_sync-assets` command) and restarts the miner when the bundled xmrig version changed, instead of keeping the previous install's xmrig on disk. Configs the user edited are left untouched.
+
 ## [v1.1.5]
 
 ### Changed

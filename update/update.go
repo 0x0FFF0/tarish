@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -31,6 +32,28 @@ var Version = "dev"
 // replace it so a failed apply can be forced without touching this process.
 var replaceBinaryFn = replaceBinary
 
+// syncAssetsFn runs the newly installed binary's hidden _sync-assets command
+// so bundled xmrig binaries and configs from the new release land in the share
+// directory. The updating process still carries the old embedded assets, so it
+// cannot extract them itself. Tests replace this too.
+var syncAssetsFn = syncBundledAssets
+
+func syncBundledAssets() error {
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	exe, err = filepath.EvalSymlinks(exe)
+	if err != nil {
+		return err
+	}
+
+	cmd := exec.Command(exe, "_sync-assets")
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	return cmd.Run()
+}
+
 // Update checks for updates and downloads the latest version (interactive)
 func Update() error {
 	fmt.Println("Checking for updates...")
@@ -48,6 +71,11 @@ func Update() error {
 
 		if latestVersion == currentVersion && currentVersion != "dev" {
 			fmt.Println("You are already running the latest version")
+			// Bundled assets can lag the binary after a partial install;
+			// refreshing them makes a manual update self-healing.
+			if err := syncAssetsFn(); err != nil {
+				fmt.Printf("Warning: failed to sync bundled assets: %v\n", err)
+			}
 			return nil
 		}
 	}
@@ -138,6 +166,12 @@ func installUpdate(advertised string) error {
 
 	if err := replaceBinaryFn(tempFile); err != nil {
 		return fmt.Errorf("failed to install update: %w", err)
+	}
+
+	// Refresh bundled xmrig binaries and configs from the new binary. This is
+	// best-effort: the tarish binary itself is already updated.
+	if err := syncAssetsFn(); err != nil {
+		fmt.Printf("Warning: failed to sync bundled assets: %v\n", err)
 	}
 
 	fmt.Println("Successfully updated tarish")

@@ -59,6 +59,24 @@ func main() {
 		agent.Version = Version
 		agent.RunDaemon()
 		return
+	case "_sync-assets":
+		// Hidden internal command: refresh the share directory with this
+		// binary's bundled xmrig binaries and configs. After an update the
+		// caller execs the newly installed binary for this, because the
+		// updating process only has the previous release's embedded assets.
+		before := installedXmrigVersion()
+		if err := embedded.SyncAssets(""); err != nil {
+			fmt.Fprintf(os.Stderr, "asset sync failed: %v\n", err)
+			os.Exit(1)
+		}
+		if after := installedXmrigVersion(); after != "" && after != before {
+			// The miner supervisor reloads the binary from disk, so ask it to
+			// restart only when the bundled xmrig version actually changed.
+			if resp, err := proxy.DialControl("reconnect", 5*time.Second); err == nil && resp.OK {
+				fmt.Printf("Restarted miner on xmrig %s\n", after)
+			}
+		}
+		return
 	case "_miner-daemon":
 		if err := deps.Ensure("start", nil); err != nil {
 			fmt.Printf("Dependency check failed: %v\n", err)
@@ -121,6 +139,16 @@ func main() {
 		printHelp()
 		os.Exit(1)
 	}
+}
+
+// installedXmrigVersion returns the newest xmrig version visible in the share
+// directory, or "" when none is installed.
+func installedXmrigVersion() string {
+	info, err := xmrig.GetInstalledBinaryPath()
+	if err != nil || info == nil {
+		return ""
+	}
+	return info.Version
 }
 
 func handleInstall() {

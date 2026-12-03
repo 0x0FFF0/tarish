@@ -71,17 +71,22 @@ func setupUpdateTest(t *testing.T) *fakeUpdateServer {
 
 	origBase := baseURL
 	origReplace := replaceBinaryFn
+	origSync := syncAssetsFn
 	origVer := Version
 	origAfter := AfterApply
 	t.Cleanup(func() {
 		baseURL = origBase
 		replaceBinaryFn = origReplace
+		syncAssetsFn = origSync
 		Version = origVer
 		AfterApply = origAfter
 	})
 
 	replaceBinaryFn = func(string) error {
 		return errors.New("forced apply failure")
+	}
+	syncAssetsFn = func() error {
+		return nil
 	}
 	AfterApply = nil
 
@@ -197,6 +202,46 @@ func TestAutoUpdateDownloadsOncePerAdvertisedVersionAfterFailedApply(t *testing.
 	}
 	if n := f.binaryGETs.Load(); n != 1 {
 		t.Fatalf("binary GETs after new-process AutoUpdate = %d, want 1", n)
+	}
+}
+
+func TestUpdateSyncsBundledAssetsAfterReplace(t *testing.T) {
+	f := setupUpdateTest(t)
+	Version = "v1.0.0"
+	f.setVersion("v1.1.1")
+
+	replaced := false
+	synced := 0
+	replaceBinaryFn = func(string) error {
+		replaced = true
+		return nil
+	}
+	syncAssetsFn = func() error {
+		if !replaced {
+			t.Error("assets synced before the binary was replaced")
+		}
+		synced++
+		return nil
+	}
+
+	if got := AutoUpdate(); got != AutoUpdateApplied {
+		t.Fatalf("AutoUpdate() = %v, want AutoUpdateApplied", got)
+	}
+	if synced != 1 {
+		t.Fatalf("asset syncs = %d, want 1", synced)
+	}
+}
+
+func TestUpdateStaysAppliedWhenAssetSyncFails(t *testing.T) {
+	f := setupUpdateTest(t)
+	Version = "v1.0.0"
+	f.setVersion("v1.1.1")
+
+	replaceBinaryFn = func(string) error { return nil }
+	syncAssetsFn = func() error { return errors.New("sync failed") }
+
+	if got := AutoUpdate(); got != AutoUpdateApplied {
+		t.Fatalf("AutoUpdate() = %v, want AutoUpdateApplied even when asset sync fails", got)
 	}
 }
 
