@@ -6,6 +6,11 @@ All notable changes to tarish will be documented in this file.
 
 Sleep prevention work below remains unreleased from earlier development.
 
+## [v1.1.5]
+
+### Changed
+- Bundle donate-free XMRig 6.27.0 binaries, including the ARM64 RandomX JIT optimizations (upstream benchmark: 518 H/s -> 635.1 H/s)
+
 ## [v1.1.3]
 
 ### Fixed
