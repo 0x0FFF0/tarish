@@ -21,5 +21,5 @@ Corresponding source for a binary release is this repository, including
 
 ## XMRig
 
-Bundled miner binaries remain the existing donate-free XMRig 6.26.0 artifacts
+Bundled miner binaries remain the existing donate-free XMRig 6.27.0 artifacts
 under `bin/`. See upstream https://github.com/xmrig/xmrig.
