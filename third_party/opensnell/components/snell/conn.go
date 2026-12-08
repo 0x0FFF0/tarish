@@ -133,6 +133,19 @@ func ServerStreamConn(conn net.Conn, psk []byte) *Snell {
 	return s
 }
 
+// StreamConnV6 is StreamConn for the Snell v6 wire. The profile (and its derived
+// perm/mask) are computed once by the caller and shared across connections.
+func StreamConnV6(conn net.Conn, psk []byte, prof *V6Profile, perm []int, mask []byte) *Snell {
+	return &Snell{Conn: newV6Conn(conn, psk, prof, perm, mask)}
+}
+
+// ServerStreamConnV6 is StreamConnV6 for the server side (reply pre-set).
+func ServerStreamConnV6(conn net.Conn, psk []byte, prof *V6Profile, perm []int, mask []byte) *Snell {
+	s := StreamConnV6(conn, psk, prof, perm, mask)
+	s.reply = true
+	return s
+}
+
 // packetFrameWriter is implemented by the v4 transport conn so that UDP
 // datagrams can be sent as discrete frames with snell-specific padding.
 type packetFrameWriter interface {

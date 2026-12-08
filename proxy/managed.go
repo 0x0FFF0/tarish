@@ -173,11 +173,7 @@ func usableManagedSnapshot(doc *snellspec.ManagedDocument, now time.Time) *Snaps
 }
 
 func loadLocalOrSeed(store *Store, now time.Time) *Snapshot {
-	ps, err := store.Load()
-	if err != nil || ps == nil {
-		return mergeBootstrap(nil)
-	}
-	snap, _, expired, _ := UsableSnapshot(ps, now)
+	snap, _, expired, _ := store.localSnapshot(now)
 	if expired || snap == nil {
 		return mergeBootstrap(nil)
 	}
@@ -233,9 +229,5 @@ func (s *Store) ActiveSnapshot(now time.Time) (*Snapshot, bool, bool, error) {
 		stale, _, _ := CacheFreshness(doc.ValidatedAt, now)
 		return snap, stale, false, nil
 	}
-	ps, err := s.Load()
-	if err != nil {
-		return nil, false, true, err
-	}
-	return UsableSnapshot(ps, now)
+	return s.localSnapshot(now)
 }

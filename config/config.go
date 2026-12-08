@@ -24,6 +24,7 @@ type Config struct {
 	TLSXmrigProxy            *bool  `json:"tls-xmrig-proxy,omitempty"`      // default true
 	ServerURL                string `json:"server_url,omitempty"`
 	ServerEnabled            *bool  `json:"server_enabled,omitempty"`
+	ServerProxyEnabled       bool   `json:"server_proxy_enabled,omitempty"`
 	ServerAgentKey           string `json:"server_agent_key,omitempty"`
 	ServerAccessClientID     string `json:"server_access_client_id,omitempty"`
 	ServerAccessClientSecret string `json:"server_access_client_secret,omitempty"`
@@ -274,6 +275,16 @@ func GetServerURL() string {
 func SetServerURL(url string) error {
 	cfg := Load()
 	cfg.ServerURL = url
+	return Save(cfg)
+}
+
+func IsServerProxyEnabled() bool {
+	return Load().ServerProxyEnabled
+}
+
+func SetServerProxyEnabled(enabled bool) error {
+	cfg := Load()
+	cfg.ServerProxyEnabled = enabled
 	return Save(cfg)
 }
 

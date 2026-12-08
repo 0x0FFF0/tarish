@@ -259,7 +259,7 @@ func sendReport(cpuInfo *cpu.Info, serverURL string) {
 		return
 	}
 
-	client := &http.Client{Timeout: httpTimeout}
+	client := serverHTTPClient(httpTimeout)
 	url := serverURL + "/api/report"
 
 	req, err := http.NewRequest("POST", url, bytes.NewReader(body))
@@ -278,8 +278,7 @@ func sendReport(cpuInfo *cpu.Info, serverURL string) {
 	defer resp.Body.Close()
 
 	if resp.StatusCode != 200 {
-		respBody, _ := io.ReadAll(resp.Body)
-		fmt.Printf("[agent] server returned %d: %s\n", resp.StatusCode, string(respBody))
+		fmt.Printf("[agent] server returned HTTP %d (CF-Ray %s)\n", resp.StatusCode, resp.Header.Get("CF-Ray"))
 		return
 	}
 
@@ -324,7 +323,7 @@ func pollConfigLoop(stop <-chan struct{}, serverURL string) {
 		return
 	}
 
-	client := &http.Client{Timeout: 5 * time.Second}
+	client := serverHTTPClient(5 * time.Second)
 
 	ticker := time.NewTicker(configPollInterval)
 	defer ticker.Stop()
@@ -437,7 +436,7 @@ func fetchLiveConfigFromRuntime() map[string]interface{} {
 }
 
 func ackConfigOverride(serverURL, agentID string) {
-	client := &http.Client{Timeout: 5 * time.Second}
+	client := serverHTTPClient(5 * time.Second)
 	ackURL := fmt.Sprintf("%s/api/miners/%s/config/ack", serverURL, agentID)
 
 	req, err := http.NewRequest("POST", ackURL, nil)
@@ -458,8 +457,7 @@ func ackConfigOverride(serverURL, agentID string) {
 	if resp.StatusCode == 200 {
 		fmt.Println("[agent] config override acknowledged")
 	} else {
-		respBody, _ := io.ReadAll(resp.Body)
-		fmt.Printf("[agent] ack failed (HTTP %d): %s\n", resp.StatusCode, string(respBody))
+		fmt.Printf("[agent] ack failed (HTTP %d, CF-Ray %s)\n", resp.StatusCode, resp.Header.Get("CF-Ray"))
 	}
 }
 

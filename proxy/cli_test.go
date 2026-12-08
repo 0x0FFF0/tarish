@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"strings"
 	"testing"
+	"time"
+
+	"tarish/snellspec"
 )
 
 func TestCLIConfigureStdinAndStatus(t *testing.T) {
@@ -55,5 +58,33 @@ func TestCLIUnknown(t *testing.T) {
 	err := HandleIO([]string{"nope"}, strings.NewReader(""), &out, &errw)
 	if err == nil {
 		t.Fatal("expected usage error")
+	}
+}
+
+func TestLocalNodesSupplementSubscription(t *testing.T) {
+	testHome(t)
+	base := "Base = snell, 198.51.100.5, 440, psk=base-fixture, version=5\n"
+	local := `Local = snell, 198.51.100.6, 440, psk="local-fixture=", version=6, tfo=true, reuse=true`
+	if err := HandleIO([]string{"configure", "--stdin"}, strings.NewReader(base), &bytes.Buffer{}, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := HandleIO([]string{"local-nodes", "--stdin"}, strings.NewReader(local), &bytes.Buffer{}, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	store, err := OpenStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	snap, _, expired, err := store.ActiveSnapshot(now)
+	if err != nil || expired || snap.NodeCount != 3 {
+		t.Fatalf("want the seed, subscription and local node (expired=%t, err=%v)", expired, err)
+	}
+	snap, _, expired, err = store.ActiveSnapshot(now.Add(MaxCacheAge + time.Second))
+	if err != nil || expired || snap.NodeCount != 1 || snap.Nodes[0].Version != "v6" || snap.Nodes[0].PSK != "local-fixture=" {
+		t.Fatalf("want the local v6 node after subscription expiry (expired=%t, err=%v)", expired, err)
+	}
+	if _, err := snellspec.ParseDocument([]byte(local), snellspec.FormatSurge); err == nil {
+		t.Fatal("panel parser accepted a local-only v6 node")
 	}
 }

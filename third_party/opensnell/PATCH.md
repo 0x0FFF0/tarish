@@ -1,7 +1,7 @@
 # OpenSnell nested-module patch
 
-- Upstream: `github.com/missuo/opensnell` **v1.0.4**
-- Original revision: `b682576a0b05c35f125d443478be82c0c24f6ce7`
+- Upstream: `github.com/missuo/opensnell-v6` v6.0.0
+- Original revision: `24991712fab716955d542210fa4425ce679f0b16`
 - License: GPL-3.0-or-later (upstream LICENSE.md retained)
 
 ## Why this fork exists
@@ -23,4 +23,4 @@ abandoning it on timeout leaves blocked writes and sockets alive.
    cancellation, and clear the establishment-only deadline.
 5. The returned connection is not attached to the dial context.
 
-Cryptography and protocol framing are unchanged.
+Cryptography and protocol framing are unchanged from this upstream revision.

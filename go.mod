@@ -3,7 +3,7 @@ module tarish
 go 1.24.0
 
 require (
-	github.com/missuo/opensnell v1.0.4
+	github.com/missuo/opensnell v0.0.0-20261106144309-24991712fab7
 	golang.org/x/mod v0.14.0
 	golang.org/x/term v0.38.0
 	gopkg.in/yaml.v3 v3.0.1

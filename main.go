@@ -498,13 +498,14 @@ func handleProxy() {
 func handleServer() {
 	if len(os.Args) < 3 {
 		printServerConfigStatus()
-		fmt.Println("\nUsage: tarish server <set|agent-key|access-client-id|access-client-secret|enable|disable|status>")
+		fmt.Println("\nUsage: tarish server <set|agent-key|access-client-id|access-client-secret|enable|disable|status|proxy>")
 		fmt.Println("  tarish server set <url>                    Set server URL")
 		fmt.Println("  tarish server agent-key <key>              Set agent key for server auth")
 		fmt.Println("  tarish server access-client-id <id>        Set Cloudflare Access client ID")
 		fmt.Println("  tarish server access-client-secret <secret> Set Cloudflare Access client secret")
 		fmt.Println("  tarish server enable                       Enable miner communication to tarish-server")
 		fmt.Println("  tarish server disable                      Disable miner communication but keep keys")
+		fmt.Println("  tarish server proxy <enable|disable|test>   Configure or check Agent Snell routing")
 		fmt.Println("  tarish server status                       Show server config")
 		return
 	}
@@ -576,10 +577,35 @@ func handleServer() {
 		}
 		agent.StopDaemon()
 		fmt.Println("Server communication disabled (stored URL and keys kept)")
+	case "proxy":
+		handleServerProxy(os.Args[3:])
 	case "status":
 		printServerConfigStatus()
 	default:
 		fmt.Printf("Unknown server command: %s\n", sub)
+		os.Exit(1)
+	}
+}
+
+func handleServerProxy(args []string) {
+	if len(args) != 1 {
+		fmt.Println("Usage: tarish server proxy <enable|disable|test>")
+		os.Exit(1)
+	}
+	var err error
+	switch args[0] {
+	case "enable", "disable":
+		err = config.SetServerProxyEnabled(args[0] == "enable")
+		if err == nil {
+			fmt.Println("Agent Snell proxy", args[0]+"d")
+		}
+	case "test":
+		err = agent.CheckServer(os.Stdout)
+	default:
+		err = fmt.Errorf("usage: tarish server proxy <enable|disable|test>")
+	}
+	if err != nil {
+		fmt.Printf("Error: %v\n", err)
 		os.Exit(1)
 	}
 }
@@ -597,6 +623,7 @@ func printServerConfigStatus() {
 		serverStatus = "enabled (no URL configured)"
 	}
 	fmt.Printf("Communication: %s\n", serverStatus)
+	fmt.Printf("Agent Snell proxy: %t\n", config.IsServerProxyEnabled())
 
 	url := config.GetServerURL()
 	key := config.GetServerAgentKey()
@@ -718,6 +745,7 @@ func printHelp() {
 
     %sproxy configure%s  Set subscription URL (hidden input)
     %sproxy configure --stdin%s  Load Surge/mihomo document from stdin
+    proxy local-nodes --stdin      Import supplemental local nodes
     %sproxy enable%s     Enable Snell proxy mode
     %sproxy disable%s    Disable proxy mode
     %sproxy status%s     Show redacted proxy status
@@ -730,6 +758,7 @@ func printHelp() {
     %sserver agent-key <key>%s           Set agent key for server auth
     %sserver access-client-id <id>%s     Set Cloudflare Access client ID
     %sserver access-client-secret <sec>%s Set Cloudflare Access client secret
+    server proxy <enable|disable|test>  Configure or check Agent Snell routing
     %sserver status%s                    Show dashboard server config
 
     %sinfo%s             Show system and configuration info

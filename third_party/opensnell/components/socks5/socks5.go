@@ -10,6 +10,7 @@ package socks5
 
 import (
 	"bytes"
+	"crypto/subtle"
 	"encoding/binary"
 	"errors"
 	"io"
@@ -36,6 +37,44 @@ const (
 	AtypDomainName = 3
 	AtypIPv6       = 4
 )
+
+// SOCKS5 authentication method identifiers (RFC 1928 §3).
+const (
+	AuthNoAuth       = 0x00 // NO AUTHENTICATION REQUIRED
+	AuthUserPass     = 0x02 // USERNAME/PASSWORD (RFC 1929)
+	AuthNoAcceptable = 0xff // NO ACCEPTABLE METHODS
+)
+
+// authUserPassVer is the version byte of the RFC 1929 sub-negotiation.
+const authUserPassVer = 0x01
+
+var (
+	// ErrAuthNoAcceptable is returned when the client offers no method the
+	// server accepts (i.e. auth is required but the client did not offer it).
+	ErrAuthNoAcceptable = errors.New("SOCKS: no acceptable authentication method")
+	// ErrAuthFailed is returned when username/password verification fails.
+	ErrAuthFailed = errors.New("SOCKS: username/password authentication failed")
+)
+
+// Authenticator verifies SOCKS5 username/password credentials (RFC 1929). A
+// nil Authenticator means the listener offers "no authentication required".
+type Authenticator interface {
+	Verify(user, pass string) bool
+}
+
+// UserPass is a static single-credential Authenticator. Comparison is
+// constant-time so a rejected attempt does not leak the credential via timing.
+type UserPass struct {
+	Username string
+	Password string
+}
+
+// Verify reports whether user/pass match the configured credential.
+func (u UserPass) Verify(user, pass string) bool {
+	uOK := subtle.ConstantTimeCompare([]byte(user), []byte(u.Username)) == 1
+	pOK := subtle.ConstantTimeCompare([]byte(pass), []byte(u.Password)) == 1
+	return uOK && pOK
+}
 
 const MaxAddrLen = 1 + 1 + 255 + 2
 
@@ -107,8 +146,15 @@ const (
 )
 
 // ServerHandshake completes the SOCKS5 negotiation on rw and returns the
-// requested target address and command. Authentication is not supported.
-func ServerHandshake(rw net.Conn) (addr Addr, command Command, err error) {
+// requested target address and command.
+//
+// When auth is nil the listener offers "no authentication required" (method 0).
+// When auth is non-nil the listener requires username/password (RFC 1929,
+// method 2): a client that does not offer method 2 is rejected with
+// ErrAuthNoAcceptable, and credentials that fail verification yield
+// ErrAuthFailed. Method negotiation and any sub-negotiation happen before the
+// request is read, so it applies to every command (CONNECT and UDP ASSOCIATE).
+func ServerHandshake(rw net.Conn, auth Authenticator) (addr Addr, command Command, err error) {
 	buf := make([]byte, MaxAddrLen)
 
 	// VER, NMETHODS, METHODS
@@ -119,8 +165,24 @@ func ServerHandshake(rw net.Conn) (addr Addr, command Command, err error) {
 	if _, err = io.ReadFull(rw, buf[:nmethods]); err != nil {
 		return
 	}
-	if _, err = rw.Write([]byte{5, 0}); err != nil {
-		return
+
+	if auth == nil {
+		if _, err = rw.Write([]byte{5, AuthNoAuth}); err != nil {
+			return
+		}
+	} else {
+		if bytes.IndexByte(buf[:nmethods], AuthUserPass) < 0 {
+			// Best-effort tell the client no method is acceptable, then fail.
+			_, _ = rw.Write([]byte{5, AuthNoAcceptable})
+			err = ErrAuthNoAcceptable
+			return
+		}
+		if _, err = rw.Write([]byte{5, AuthUserPass}); err != nil {
+			return
+		}
+		if err = serverAuthUserPass(rw, auth); err != nil {
+			return
+		}
 	}
 
 	// VER CMD RSV ATYP DST.ADDR DST.PORT
@@ -134,17 +196,77 @@ func ServerHandshake(rw net.Conn) (addr Addr, command Command, err error) {
 	}
 
 	switch command {
-	case CmdConnect, CmdUDPAssociate:
+	case CmdConnect:
 		localAddr := ParseAddr(rw.LocalAddr().String())
 		if localAddr == nil {
 			err = ErrAddressNotSupported
 			return
 		}
 		_, err = rw.Write(bytes.Join([][]byte{{5, 0, 0}, localAddr}, nil))
+	case CmdUDPAssociate:
+		// The reply is deferred to the caller: a UDP-ASSOCIATE response must
+		// carry the BND.ADDR/BND.PORT of the actual UDP relay socket, which
+		// isn't bound until the caller sets it up. The caller sends the reply
+		// via WriteReply once it knows the relay address.
 	default:
 		err = ErrCommandNotSupported
 	}
 	return
+}
+
+// serverAuthUserPass runs the server side of the RFC 1929 username/password
+// sub-negotiation. It reads the credential, verifies it with auth, and writes
+// the status reply (0x00 success, 0x01 failure). A failed or malformed attempt
+// returns ErrAuthFailed after sending the failure reply.
+//
+//	+----+------+----------+------+----------+
+//	|VER | ULEN |  UNAME   | PLEN |  PASSWD  |
+//	+----+------+----------+------+----------+
+//	| 1  |  1   | 1 to 255 |  1   | 1 to 255 |
+//	+----+------+----------+------+----------+
+func serverAuthUserPass(rw net.Conn, auth Authenticator) error {
+	// VER, ULEN
+	head := make([]byte, 2)
+	if _, err := io.ReadFull(rw, head); err != nil {
+		return err
+	}
+	if head[0] != authUserPassVer {
+		_, _ = rw.Write([]byte{authUserPassVer, 1})
+		return ErrAuthFailed
+	}
+
+	// UNAME (ulen bytes) followed immediately by PLEN.
+	ulen := int(head[1])
+	buf := make([]byte, ulen+1)
+	if _, err := io.ReadFull(rw, buf); err != nil {
+		return err
+	}
+	user := string(buf[:ulen])
+	plen := int(buf[ulen])
+
+	pass := make([]byte, plen)
+	if _, err := io.ReadFull(rw, pass); err != nil {
+		return err
+	}
+
+	if !auth.Verify(user, string(pass)) {
+		_, _ = rw.Write([]byte{authUserPassVer, 1})
+		return ErrAuthFailed
+	}
+	_, err := rw.Write([]byte{authUserPassVer, 0})
+	return err
+}
+
+// WriteReply sends a SOCKS5 reply (REP=succeeded) carrying bndAddr as the
+// BND.ADDR/BND.PORT. Used for the UDP-ASSOCIATE reply, which ServerHandshake
+// defers until the relay socket is bound.
+func WriteReply(rw net.Conn, bndAddr net.Addr) error {
+	addr := ParseAddrToSocksAddr(bndAddr)
+	if addr == nil {
+		return ErrAddressNotSupported
+	}
+	_, err := rw.Write(bytes.Join([][]byte{{5, 0, 0}, addr}, nil))
+	return err
 }
 
 func ReadAddr(r io.Reader, b []byte) (Addr, error) {

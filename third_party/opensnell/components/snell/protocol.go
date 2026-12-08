@@ -48,6 +48,27 @@ const (
 // single frame (matches mihomo's `maxLength`).
 const MaxPayloadLength = 0x3FFF
 
+// v6VersionLabel maps the internal v6 variant selector to a user-facing release
+// version string. The empty variant means "latest", which is currently the
+// v6.0.0 release. b2/b3/b4/rc/rc2/v6.0.0 all share the same wire profile — b3
+// added the `mode` selector, b4 was binary-only (deps refresh, no UPX, internal
+// UDP-forwarding fix), rc fixed a first-few-packets UDP-forwarding truncation,
+// rc2 added a clearer error when a client targets an IP family disabled by the
+// server's dns-ip-preference, and v6.0.0 is the rc2 binary promoted unchanged
+// (identical sha256). All are wire-identical to b2 (TCP + UDP interop
+// verified), so `--v6` / `version = v6` reports v6.0.0, while `v6b2` / `v6b1`
+// pin those releases.
+func v6VersionLabel(variant string) string {
+	switch variant {
+	case "b1":
+		return "v6.0.0b1"
+	case "b2":
+		return "v6.0.0b2"
+	default:
+		return "v6.0.0"
+	}
+}
+
 // ErrZeroChunk is returned by Read when the peer signaled half-close by
 // emitting an empty payload frame. The caller should treat this as EOF.
 var ErrZeroChunk = errors.New("snell: zero chunk")

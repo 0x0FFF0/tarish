@@ -1,12 +1,12 @@
 # Third-party notices
 
-Tarish v1.1.0 embeds a nested copy of OpenSnell for Snell v4/v5 TCP.
+Tarish embeds OpenSnell for Snell v4/v5/v6 TCP.
 
 ## OpenSnell
 
-- Project: https://github.com/missuo/opensnell
-- Version: v1.0.4
-- Revision: b682576a0b05c35f125d443478be82c0c24f6ce7
+- Project: https://github.com/missuo/opensnell-v6
+- Version: v6.0.0
+- Revision: 24991712fab716955d542210fa4425ce679f0b16
 - License: GPL-3.0-or-later (see `third_party/opensnell/LICENSE.md` and `LICENSE`)
 - Local tree: `third_party/opensnell`
 - Patch: `third_party/opensnell/PATCH.md`

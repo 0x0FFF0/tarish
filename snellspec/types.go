@@ -33,7 +33,7 @@ type NodeSpec struct {
 	Host     string
 	Port     int
 	PSK      string
-	Version  string // "v4" or "v5"
+	Version  string // "v4", "v5", or "v6"
 	ObfsMode string
 	ObfsHost string
 	Builtin  bool

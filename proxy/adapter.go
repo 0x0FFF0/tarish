@@ -25,7 +25,7 @@ type Adapter struct {
 }
 
 func NewAdapter(spec NodeSpec) (*Adapter, error) {
-	if spec.Version != "v4" && spec.Version != "v5" {
+	if spec.Version != "v4" && spec.Version != "v5" && spec.Version != "v6" {
 		return nil, errCode("unsupported_version")
 	}
 	cfg := snell.ClientConfig{

@@ -339,8 +339,8 @@ func (d *Daemon) refreshLoop(ctx context.Context) {
 				timer.Reset(f.JitteredInterval())
 				continue
 			}
-			snap, err := f.Refresh(ctx)
-			d.applyRefreshResult(snap, err)
+			_, err := f.Refresh(ctx)
+			d.applyRefreshResult(err)
 			timer.Reset(f.JitteredInterval())
 		}
 	}
@@ -434,7 +434,7 @@ func (d *Daemon) dispatch(req ctlReq) ctlResp {
 		if err != nil && snap == nil {
 			return ctlResp{OK: false, Error: ErrorCode(err)}
 		}
-		d.applyRefreshResult(snap, err)
+		d.applyRefreshResult(err)
 		st := d.publicStatus()
 		return ctlResp{OK: true, Ready: true, Status: &st, Error: ErrorCode(err)}
 	case "test":
@@ -510,29 +510,9 @@ func (d *Daemon) applyPreferred() {
 	d.router.SetPreferred(pref)
 }
 
-func (d *Daemon) applyRefreshResult(snap *Snapshot, err error) {
-	if err != nil {
-		d.refreshErr = ErrorCode(err)
-	} else {
-		d.refreshErr = ""
-	}
-	if d.router == nil || d.store == nil {
-		return
-	}
-	ps, lerr := d.store.Load()
-	if lerr != nil {
-		return
-	}
-	_, _, expired, _ := UsableSnapshot(ps, time.Now())
-	if expired {
-		d.router.SetCacheExpired(false)
-		d.router.ReplaceSnapshot(mergeBootstrap(nil))
-		return
-	}
-	if snap != nil {
-		d.router.SetCacheExpired(false)
-		d.router.ReplaceSnapshot(mergeBootstrap(snap))
-	}
+func (d *Daemon) applyRefreshResult(err error) {
+	d.refreshErr = ErrorCode(err)
+	d.applyActiveSnapshot()
 }
 
 func (d *Daemon) publicStatus() PublicStatus {

@@ -19,7 +19,7 @@ func Handle(args []string) error {
 
 func HandleIO(args []string, in io.Reader, out, errw io.Writer) error {
 	if len(args) == 0 {
-		fmt.Fprintln(errw, "Usage: tarish proxy <configure|enable|disable|status|refresh|test> [--stdin]")
+		fmt.Fprintln(errw, "Usage: tarish proxy <configure|local-nodes|enable|disable|status|refresh|test> [--stdin]")
 		return errCode("usage")
 	}
 	sub := strings.ToLower(args[0])
@@ -27,6 +27,8 @@ func HandleIO(args []string, in io.Reader, out, errw io.Writer) error {
 	switch sub {
 	case "configure":
 		return cmdConfigure(rest, in, out, errw)
+	case "local-nodes":
+		return cmdLocalNodes(rest, in, out)
 	case "enable":
 		return cmdEnable(out)
 	case "disable":
@@ -303,16 +305,24 @@ func currentStatus() (PublicStatus, error) {
 		ProxyEnabled: config.IsProxyEnabled(),
 		Route:        RouteDisabled,
 	}
-	if ps != nil && ps.Snapshot != nil {
-		st.Configured = len(ps.Snapshot.Nodes) > 0
-		st.Nodes = len(ps.Snapshot.Nodes)
-		st.Skipped = ps.Snapshot.Skipped
-		stale, expired, age := CacheFreshness(ps.ValidatedAt, time.Now())
+	snap, stale, expired, snapshotErr := store.ActiveSnapshot(time.Now())
+	if snap != nil {
+		st.Configured = len(snap.Nodes) > 0
+		st.Nodes = len(snap.Nodes)
+		st.Skipped = snap.Skipped
 		st.Stale = stale
 		st.Expired = expired
-		st.CacheAge = FormatAge(age)
+		st.NodeStatuses = snapshotPublicStatuses(snap)
+		if !snap.ValidatedAt.IsZero() {
+			_, _, age := CacheFreshness(snap.ValidatedAt, time.Now())
+			st.CacheAge = FormatAge(age)
+		}
+	}
+	if ps != nil {
 		st.ErrorCode = ps.LastErrorCode
-		st.NodeStatuses = snapshotPublicStatuses(ps.Snapshot.toSnapshot())
+	}
+	if st.ErrorCode == "" && ErrorCode(snapshotErr) != "not_configured" {
+		st.ErrorCode = ErrorCode(snapshotErr)
 	}
 	if store.ManagedActive() {
 		st.Managed = true

@@ -111,12 +111,12 @@ func (f *quicFlow) close() {
 	})
 }
 
-// ServeQUIC listens on the same address as the TCP listener (but UDP)
-// and implements snell v5 QUIC proxy mode. Returns when ctx is cancelled
-// or the listener fails irrecoverably.
-func (s *Server) ServeQUIC(ctx context.Context) error {
+// ServeQUIC listens on addr (one of the TCP listen addresses, but UDP;
+// network is "udp", "udp4" or "udp6") and implements snell v5 QUIC proxy
+// mode. Returns when ctx is cancelled or the listener fails irrecoverably.
+func (s *Server) ServeQUIC(ctx context.Context, network, addr string) error {
 	lc := s.listenConfig()
-	pc, err := lc.ListenPacket(ctx, "udp", s.cfg.Listen)
+	pc, err := lc.ListenPacket(ctx, network, addr)
 	if err != nil {
 		return err
 	}

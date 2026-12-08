@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -41,6 +42,11 @@ type ClientConfig struct {
 	// without breaking config compatibility.
 	Version string
 
+	// Mode selects the Snell v6.0.0b3 encryption mode and MUST match the
+	// server: "default" (obfuscation + AES), "unshaped" (AES only), or
+	// "unsafe-raw" (cleartext). Empty maps to "default". See mode.go.
+	Mode string
+
 	// TFO enables TCP Fast Open (RFC 7413) on outbound dials to the
 	// snell server. When the kernel cooperates, the snell CONNECT
 	// header rides along in the SYN packet, eliminating one round-trip
@@ -49,27 +55,71 @@ type ClientConfig struct {
 	// Linux only (uses TCP_FASTOPEN_CONNECT setsockopt). On other
 	// platforms the option is silently no-op. Off by default.
 	TFO bool
+
+	// SocksUser / SocksPass gate the local SOCKS5 listener with RFC 1929
+	// username/password authentication. When both are empty the listener
+	// offers "no authentication required" (the historical behaviour); when
+	// set, clients must authenticate. This protects a listener that is bound
+	// to a non-loopback address or reached through a NAT port-forward.
+	SocksUser string
+	SocksPass string
 }
 
+// normalizedVersion collapses the accepted version spellings to the wire the
+// client speaks. All v6 selectors map to a single "v6" — the binary always runs
+// the latest v6 wire (b2/b3/b4/rc/rc2/v6.0.0 default, which are byte-identical). The
+// older b1 / explicit-b2 selectors are no longer distinct wires here (see
+// deprecatedV6Pin); their derivation code is retained in the package for
+// reference and tests.
 func (c ClientConfig) normalizedVersion() string {
-	switch c.Version {
-	case "", "v5", "V5", "5":
+	switch strings.ToLower(strings.TrimSpace(c.Version)) {
+	case "", "v5", "5":
 		return "v5"
-	case "v4", "V4", "4":
+	case "v4", "4":
 		return "v4"
+	case "v6", "6", "v6.0.0", "6.0.0",
+		"v6b1", "v6.0.0b1", "6b1",
+		"v6b2", "v6.0.0b2", "6b2",
+		"v6b3", "v6.0.0b3", "6b3",
+		"v6b4", "v6.0.0b4", "6b4",
+		"v6rc", "v6.0.0rc", "6rc",
+		"v6rc2", "v6.0.0rc2", "6rc2":
+		return "v6"
 	default:
-		return c.Version
+		return strings.ToLower(strings.TrimSpace(c.Version))
+	}
+}
+
+// deprecatedV6Pin reports whether the raw version explicitly pins an old v6 beta
+// (b1 or b2). Those are no longer selectable — the client runs the latest wire
+// (b3) regardless — so the caller logs a deprecation warning.
+func (c ClientConfig) deprecatedV6Pin() bool {
+	switch strings.ToLower(strings.TrimSpace(c.Version)) {
+	case "v6b1", "v6.0.0b1", "6b1", "v6b2", "v6.0.0b2", "6b2":
+		return true
+	default:
+		return false
 	}
 }
 
 // Client dials snell servers and exposes a local SOCKS5 entry point.
 type Client struct {
-	cfg       ClientConfig
-	psk       []byte
-	host      string
-	port      string
-	pool      *Pool
-	logger    *slog.Logger
+	cfg    ClientConfig
+	mode   string // canonical encryption mode (see mode.go)
+	psk    []byte
+	host   string
+	port   string
+	pool   *Pool
+	logger *slog.Logger
+
+	// socksAuth gates the local SOCKS5 listener. nil means no authentication
+	// (the listener offers method 0); non-nil requires RFC 1929 user/pass.
+	socksAuth socks5.Authenticator
+
+	// v6 profile (derived once from the PSK when version is v6).
+	v6prof *V6Profile
+	v6perm []int
+	v6mask []byte
 }
 
 func NewClient(cfg ClientConfig, logger *slog.Logger) (*Client, error) {
@@ -85,9 +135,13 @@ func NewClient(cfg ClientConfig, logger *slog.Logger) (*Client, error) {
 		return nil, fmt.Errorf("snell client: unknown obfs mode %q", cfg.ObfsMode)
 	}
 	switch cfg.normalizedVersion() {
-	case "v4", "v5":
+	case "v4", "v5", "v6":
 	default:
-		return nil, fmt.Errorf("snell client: unsupported version %q (use v4 or v5)", cfg.Version)
+		return nil, fmt.Errorf("snell client: unsupported version %q (use v4, v5, or v6)", cfg.Version)
+	}
+	mode, err := NormalizeMode(cfg.Mode)
+	if err != nil {
+		return nil, fmt.Errorf("snell client: %w", err)
 	}
 	host, port, err := net.SplitHostPort(cfg.Server)
 	if err != nil {
@@ -111,16 +165,73 @@ func NewClient(cfg ClientConfig, logger *slog.Logger) (*Client, error) {
 			logger.Info("tcp fast open enabled (outbound dialer)")
 		}
 	}
+	// Version-specific options are ignored (not errors) on the other wire so a
+	// shared config still runs. obfs is v5-only (v6 has built-in shaping); mode
+	// is v6-only.
+	isV6 := cfg.normalizedVersion() == "v6"
+	if isV6 {
+		if cfg.deprecatedV6Pin() {
+			logger.Warn("explicit v6 beta selectors (v6b1 / v6b2) are deprecated and no longer selectable; running the latest v6 wire", "version", cfg.Version, "using", v6VersionLabel(""))
+		}
+		if o := strings.ToLower(strings.TrimSpace(cfg.ObfsMode)); o != "" && o != "off" {
+			logger.Warn("`obfs` is a v5-only option and is ignored on v6 (v6 has built-in obfuscation); running with obfs disabled", "obfs", cfg.ObfsMode)
+		}
+		cfg.ObfsMode = "off"
+	} else if mode != ModeDefault {
+		logger.Warn("`mode` is a v6-only option and is ignored on v5; running the default v5 AEAD wire", "mode", cfg.Mode)
+		mode = ModeDefault
+	}
+
+	// Display version: the v6 wire reports the latest user-facing release (v6.0.0).
+	displayVersion := cfg.normalizedVersion()
+	if isV6 {
+		displayVersion = v6VersionLabel("")
+	}
 	logger.Info("snell client",
 		"server", cfg.Server,
-		"version", cfg.normalizedVersion(),
+		"version", displayVersion,
+		"mode", mode,
 		"reuse", cfg.Reuse,
 		"obfs", cfg.ObfsMode,
 	)
 
-	c := &Client{cfg: cfg, psk: []byte(cfg.PSK), host: host, port: port, logger: logger}
+	// SOCKS5 username/password auth (RFC 1929). Requiring one without the
+	// other is almost always a config mistake, so reject it rather than
+	// silently accepting an empty username or password.
+	var socksAuth socks5.Authenticator
+	if cfg.SocksUser != "" || cfg.SocksPass != "" {
+		if cfg.SocksUser == "" || cfg.SocksPass == "" {
+			return nil, errors.New("snell client: SOCKS5 auth requires both username and password")
+		}
+		socksAuth = socks5.UserPass{Username: cfg.SocksUser, Password: cfg.SocksPass}
+		logger.Info("SOCKS5 username/password authentication enabled", "username", cfg.SocksUser)
+	} else {
+		logger.Warn("SOCKS5 listener has no authentication; bind to 127.0.0.1 or set username/password before exposing it")
+	}
+
+	c := &Client{cfg: cfg, mode: mode, psk: []byte(cfg.PSK), host: host, port: port, logger: logger, socksAuth: socksAuth}
+	// The shaped v6 profile is only needed for the default mode; unshaped and
+	// unsafe-raw carry no PSK-derived obfuscation, so we skip the derivation.
+	// The binary runs only the latest v6 wire (b2/b3/b4/rc/rc2/v6.0.0 default all share
+	// the b2 profile).
+	if mode == ModeDefault && cfg.normalizedVersion() == "v6" {
+		c.v6prof = DeriveV6b2Profile(c.psk)
+	}
+	if c.v6prof != nil {
+		c.v6perm = c.v6prof.Perm()
+		c.v6mask = c.v6prof.Mask()
+		logger.Info("snell v6 wire protocol enabled",
+			"version", displayVersion, "mode", mode, "R", c.v6prof.R, "rounds", c.v6prof.Rounds)
+	}
 	if cfg.Reuse {
 		c.pool = NewPool(c.dialFresh)
+		if c.v6prof != nil {
+			// The two-session cap mirrors the v5.0.1 server, which closes a
+			// reuse connection after its second session. The v6.0.0 server
+			// keeps serving sessions on one connection (5/5 measured live,
+			// frame index and chunk ramp continuing), so v6 is uncapped.
+			c.pool.maxUsesPerConn = 0
+		}
 	}
 	return c, nil
 }
@@ -147,6 +258,15 @@ func (c *Client) dialFresh(ctx context.Context) (*Snell, error) {
 	if err != nil {
 		_ = raw.Close()
 		return nil, err
+	}
+	switch c.mode {
+	case ModeUnshaped:
+		return StreamConnUnshaped(obfsConn, c.psk), nil
+	case ModeUnsafeRaw:
+		return StreamConnRaw(obfsConn, c.psk), nil
+	}
+	if c.v6prof != nil {
+		return StreamConnV6(obfsConn, c.psk, c.v6prof, c.v6perm, c.v6mask), nil
 	}
 	return StreamConn(obfsConn, c.psk), nil
 }
@@ -234,20 +354,8 @@ func (c *Client) writeEstablishmentHeader(ctx context.Context, conn net.Conn, ho
 	return nil
 }
 
-func watchEstablishmentCancel(ctx context.Context, conn net.Conn) func() {
-	done := make(chan struct{})
-	var once sync.Once
-	stop := func() {
-		once.Do(func() { close(done) })
-	}
-	go func() {
-		select {
-		case <-ctx.Done():
-			_ = conn.Close()
-		case <-done:
-		}
-	}()
-	return stop
+func watchEstablishmentCancel(ctx context.Context, conn net.Conn) func() bool {
+	return context.AfterFunc(ctx, func() { _ = conn.Close() })
 }
 
 // DialUDP opens a snell UDP-associate connection. Returns a net.PacketConn
@@ -306,7 +414,7 @@ func (c *Client) ServeSOCKS5(ctx context.Context, listenAddr string) error {
 func (c *Client) handleSocks(ctx context.Context, conn net.Conn) {
 	defer conn.Close()
 
-	addr, cmd, err := socks5.ServerHandshake(conn)
+	addr, cmd, err := socks5.ServerHandshake(conn, c.socksAuth)
 	if err != nil {
 		c.logger.Debug("SOCKS handshake failed", "remote", conn.RemoteAddr().String(), "err", err)
 		return
@@ -344,19 +452,42 @@ func (c *Client) handleSocksConnect(ctx context.Context, conn net.Conn, addr soc
 // what authorizes the UDP relay — so we keep the TCP conn open and tear
 // the whole thing down when it closes.
 func (c *Client) handleSocksUDP(ctx context.Context, ctrl net.Conn, _ socks5.Addr) {
-	udpLn, err := net.ListenPacket("udp", ":0")
+	// Bind the UDP relay to the address the client reached us on, not to every
+	// interface: a SOCKS5 listener on 127.0.0.1 must not expose an open UDP
+	// relay on the public interfaces.
+	var bindIP net.IP
+	var bindZone string
+	if la, ok := ctrl.LocalAddr().(*net.TCPAddr); ok {
+		bindIP, bindZone = la.IP, la.Zone
+	}
+	// Only the client that owns this association may use the relay. RFC 1928
+	// leaves UDP datagrams unauthenticated, so with username/password auth on,
+	// an unrestricted relay would let anyone who finds the port send through
+	// the tunnel and steal the replies.
+	var clientIP net.IP
+	if ra, ok := ctrl.RemoteAddr().(*net.TCPAddr); ok {
+		clientIP = ra.IP
+	}
+	udpLn, err := net.ListenUDP("udp", &net.UDPAddr{IP: bindIP, Zone: bindZone})
 	if err != nil {
 		c.logger.Warn("local UDP listen failed", "err", err)
 		return
 	}
 	defer udpLn.Close()
 
-	// rewrite the BND.ADDR/BND.PORT we sent during handshake to the actual
-	// UDP-listener port. The handshake reply already went out using the
-	// TCP local address; some SOCKS5 clients ignore the port and reuse the
-	// TCP host, others honor the port. We let the client deal with it; the
-	// common case (curl --socks5-hostname / Surge) is that the client uses
-	// the TCP socket's host with the original BND port.
+	// Reply to the UDP ASSOCIATE with the *actual* relay address: the host the
+	// client reached us on (the TCP control socket's local IP) plus the UDP
+	// relay socket's bound port. ServerHandshake deferred this reply precisely
+	// because the relay port isn't known until ListenPacket above. Reporting
+	// the TCP port here (the previous behavior) made standard SOCKS5 UDP
+	// clients send datagrams to a port with no UDP listener.
+	relayHost, _, _ := net.SplitHostPort(ctrl.LocalAddr().String())
+	_, relayPortStr, _ := net.SplitHostPort(udpLn.LocalAddr().String())
+	relayPort, _ := strconv.Atoi(relayPortStr)
+	if err := socks5.WriteReply(ctrl, &net.UDPAddr{IP: net.ParseIP(relayHost), Port: relayPort}); err != nil {
+		c.logger.Warn("udp associate reply failed", "err", err)
+		return
+	}
 
 	snellPC, err := c.DialUDP(ctx)
 	if err != nil {
@@ -387,13 +518,26 @@ func (c *Client) handleSocksUDP(ctx context.Context, ctrl net.Conn, _ socks5.Add
 			if err != nil {
 				return
 			}
+			// Drop datagrams that don't come from the client that opened this
+			// association, and once a source is accepted, keep replying to
+			// that one source only, so a third party can't redirect replies.
+			usrc, ok := src.(*net.UDPAddr)
+			if !ok || (clientIP != nil && !usrc.IP.Equal(clientIP)) {
+				continue
+			}
+			clientAddrMu.Lock()
+			if clientAddr == nil {
+				clientAddr = usrc
+			} else if ca := clientAddr.(*net.UDPAddr); !ca.IP.Equal(usrc.IP) || ca.Port != usrc.Port {
+				clientAddrMu.Unlock()
+				continue
+			}
+			clientAddrMu.Unlock()
+
 			addr, payload, err := socks5.DecodeUDPPacket(buf[:n])
 			if err != nil {
 				continue
 			}
-			clientAddrMu.Lock()
-			clientAddr = src
-			clientAddrMu.Unlock()
 
 			ua := addr.UDPAddr()
 			if ua == nil {

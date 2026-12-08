@@ -24,7 +24,7 @@ type Allocator struct {
 
 func NewAllocator() *Allocator {
 	alloc := new(Allocator)
-	alloc.buffers = make([]sync.Pool, 17) // 1B -> 64K
+	alloc.buffers = make([]sync.Pool, 19) // 1B -> 256K
 	for k := range alloc.buffers {
 		i := k
 		alloc.buffers[k].New = func() any {
@@ -35,7 +35,7 @@ func NewAllocator() *Allocator {
 }
 
 func (alloc *Allocator) Get(size int) []byte {
-	if size <= 0 || size > 65536 {
+	if size <= 0 || size > 262144 {
 		return nil
 	}
 	b := msb(size)
@@ -47,7 +47,7 @@ func (alloc *Allocator) Get(size int) []byte {
 
 func (alloc *Allocator) Put(buf []byte) error {
 	b := msb(cap(buf))
-	if cap(buf) == 0 || cap(buf) > 65536 || cap(buf) != 1<<b {
+	if cap(buf) == 0 || cap(buf) > 262144 || cap(buf) != 1<<b {
 		return errors.New("allocator Put() incorrect buffer size")
 	}
 	alloc.buffers[b].Put(buf) //nolint:staticcheck

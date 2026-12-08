@@ -2,9 +2,19 @@
 
 English | [简体中文](README_zh.md)
 
-A Go implementation of the Snell proxy protocol, versions **4** and **5** —
-server-side and client-side, with **end-to-end interoperability against the
-official Surge `snell-server v5.0.1`** verified for every code path below.
+A Go implementation of the Snell proxy protocol, versions **4**, **5**, and
+**6** — server-side and client-side, with **end-to-end interoperability against
+the official Surge `snell-server`** (v5.0.1, the v6.0.0 b1/b2/b3/b4 betas, the
+rc/rc2 release candidates and the final v6.0.0) verified for every code path below.
+
+The current focus is **Snell v6.0.0** (final; the rc2 binary promoted unchanged)
+— wire-identical to b2/b3/b4. b3 added
+the `mode` setting (`default` / `unshaped` / `unsafe-raw`), rc fixed a
+first-few-packets UDP-forwarding truncation, and rc2 returns a clear error when a
+client targets an IP family disabled by `dns-ip-preference`. v6.0.0 also accepts
+several comma-separated `listen` addresses and requires a 12–255-byte PSK. See
+**[Protocol versions](#protocol-versions)** for how v4/v5 and the v6 releases differ
+and which one to pick.
 
 Snell v5's UDP/QUIC proxy mode is supported on the **server** only; pair it
 with the **Surge** client (or any other v5-capable client) when you need
@@ -25,10 +35,16 @@ patterns of v1/v2/v3 no longer reliably traverse the GFW and they
 generally are not recommended for new deployments. If you have a legacy
 v1/v2 setup you cannot retire yet, the sibling project
 [open-snell](https://github.com/icpz/open-snell) (and its forks) still
-implements those versions; this codebase focuses on the v4/v5 wire that
-the current Surge `snell-server` speaks.
+implements those versions; this codebase focuses on the v4 / v5 / v6 wire
+that the current Surge `snell-server` speaks.
 
 ## Feature matrix
+
+v4/v5 and v6 differ enough on the control surface to warrant separate tables —
+most notably **v6 drops the `http`/`tls` obfs layer** (its built-in shaping
+replaces it) **and the v5 QUIC proxy mode**, while adding the `mode` selector.
+
+### Snell v4 / v5
 
 | Path                                  | `snell-server` | `snell-client` |
 | ------------------------------------- | -------------- | -------------- |
@@ -37,11 +53,112 @@ the current Surge `snell-server` speaks.
 | UDP-over-TCP (snell datagram)         | ✅             | ✅             |
 | `http` / `tls` obfs                   | ✅             | ✅             |
 | Dynamic Record Sizing (v5)            | ✅             | ✅             |
-| `egress-interface` (v5)               | ✅             | —              |
-| `ipv6` outbound family toggle (v5)    | ✅             | —              |
+| `egress-interface`                    | ✅             | —              |
+| `ipv6` outbound family toggle         | ✅             | —              |
 | Custom upstream DNS (`dns = …`)       | ✅             | —              |
 | TCP Fast Open (Linux only)            | ✅             | ✅             |
-| **QUIC proxy mode (v5)**              | ✅             | use Surge      |
+| **QUIC proxy mode**                   | ✅             | use Surge      |
+
+### Snell v6 (b1 / b2 / b3 / b4 / rc / rc2 / v6.0.0)
+
+| Path                                  | `snell-server` | `snell-client` |
+| ------------------------------------- | -------------- | -------------- |
+| TCP CONNECT                           | ✅             | ✅             |
+| TCP CONNECT with reuse (`CommandConnectV2`) | ✅       | ✅             |
+| UDP-over-TCP (snell datagram)         | ✅             | ✅             |
+| **`mode`** (default / unshaped / unsafe-raw, b3) | ✅  | ✅             |
+| Always runs the latest v6 release (v6.0.0) | ✅        | ✅             |
+| Multi-address `listen` (v6.0.0)       | ✅             | —              |
+| Built-in per-frame shaping (default mode) | ✅          | ✅             |
+| `dns-ip-preference` incl. `ipv4-only`/`ipv6-only` reject (rc2) | ✅ | — |
+| `egress-interface`                    | ✅             | —              |
+| `dns-ip-preference` / custom DNS      | ✅             | —              |
+| TCP Fast Open (Linux only)            | ✅             | ✅             |
+| `http` / `tls` obfs                   | — *(removed in v6)* | — *(removed in v6)* |
+| QUIC proxy mode                       | — *(v5 only)*  | — *(v5 only)*  |
+
+## Protocol versions
+
+Snell has two wire generations, and v6 itself shipped four betas (b1–b4) and two
+release candidates (rc, rc2) before the final v6.0.0 — only b1 is
+**wire-incompatible** with the rest; b2/b3/b4/rc/rc2/v6.0.0 all share one wire. The client and server must agree on the
+version (and, from v6.0.0b3 on, on the `mode`). Here is the whole landscape and
+what to pick.
+
+### v4 / v5 — the original AEAD wire
+
+v4 and v5 share **the same TCP wire format**: a per-direction 16-byte salt,
+then AES-128-GCM frames (`Argon2id` key) with per-frame padding and a
+padding↔ciphertext swap for traffic-shape obfuscation. v5 adds **Dynamic Record
+Sizing** (the frame-size ramp-up) and the server-side **QUIC proxy mode**; on
+the TCP wire a v4 client and a v5 client are indistinguishable. This is the
+**default** — select with `version = v4` or `version = v5` (client); the server
+speaks v5 unless a `--v6*` flag is passed.
+
+### v6 — the PSK-derived obfuscation wire
+
+v6 keeps the v4/v5 *inner* request/response protocol untouched but replaces the
+**outer** framing with a per-deployment profile derived entirely from the PSK:
+the salt is scattered into a permuted region instead of sent as a prefix, every
+frame is preceded by a random header-AAD run, and data frames carry a
+deterministic padding keystream plus a padding↔ciphertext swap. The crypto
+(`Argon2id` → AES-128-GCM) and the inner protocol are unchanged from v4/v5.
+
+Seven releases exist; only b1's wire stands apart — b2/b3/b4/rc/rc2/v6.0.0
+share one wire. The binary **only runs the latest** — `--v6` (server) /
+`version = v6` (client) always speak v6.0.0:
+
+| Release | What changed on the wire | Selectable in the binary? | Status |
+| ---- | ------------------------ | ------------------------- | ------ |
+| **b1** | first v6: shaping PRF is keyed-**BLAKE2b**; CPU-heavy, single-core-bound in the official C server | no | abandoned (code retained for reference/tests) |
+| **b2** | shaping PRF swapped to a fast integer hash (wyhash + splitmix64); static binary; multi-core. **Different PSK-derived values than b1** | no (its wire == the default b2+ wire) | superseded |
+| **b3** | **identical wire to b2**, plus the new `mode` selector (see below) | no (its wire == v6.0.0) | superseded |
+| **b4** | **identical wire to b3** — binary-only: dependency refresh, UPX self-extractor removed (now ships unpacked, ~2.85 MB), internal UDP-forwarding fix | no (its wire == v6.0.0) | superseded |
+| **rc** | **identical wire to b4** — fixes a bug where the first few UDP packets could be truncated when forwarding starts (server-internal) | no (its wire == v6.0.0) | superseded |
+| **rc2** | **identical wire to rc** — returns a clear `IPvN target is disabled by server configuration` error when a client targets an IP-literal of a family disabled by `dns-ip-preference` (`ipv4-only` / `ipv6-only`) | no (its wire == v6.0.0) | superseded |
+| **v6.0.0** | **the rc2 binary promoted unchanged** (identical sha256). OpenSnell now also matches its config handling: multi-address `listen`, PSK must be 12–255 bytes | **yes** — `--v6` / `version = v6` | **current / only selectable** |
+
+Rationale: b1 is wire-incompatible and obsolete, and the b2→v6.0.0 default wire is
+byte-identical, so there is no reason to run anything but the latest. The binary
+therefore exposes a single v6 selector that always tracks the newest release
+(v6.0.0 today; `--v6` will follow later releases). The b1 and b2
+derivation algorithms stay in the package (`v6_profile.go` / `v6b2_profile.go`,
+exercised by the tests), but are deliberately **not** selectable from the CLI. An
+old `version = v6b1` / `v6b2` in a client config is accepted with a deprecation
+warning and run as the latest wire.
+
+We confirmed the wire is unchanged by static-analyzing the official rc/rc2 Linux
+binaries directly (they ship unpacked since b4): every distinctive b2-profile
+constant — the 24-byte seed prefix, all seven family constants, and the
+PRF/splitmix magics — is byte-identical in rc and rc2, and the rc→rc2 diff is
+only the new IPv4/IPv6-disabled error strings. Interop was then verified live
+against the official `snell-server v6.0.0rc2` (Aug 7 2026): our client completes
+real TCP (HTTPS) and UDP-over-TCP fetches through it, both on loopback and
+cross-host, and our server reproduces rc2's disabled-family rejection.
+
+### v6.0.0b3 `mode`
+
+b3's only addition is a `mode` knob that selects how much of the obfuscation/
+encryption stack is applied. It **must match on both ends** (empty = `default`):
+
+| `mode` | Encryption | Obfuscation | On the wire | Use when |
+| ------ | ---------- | ----------- | ----------- | -------- |
+| `default` | AES-128-GCM | full (b2 shaped wire) | salt scatter + header-AAD + padding/swap | normal use — GFW-resistant |
+| `unshaped` | AES-128-GCM | none | plain 16-byte salt + bare AEAD frames; "looks completely random", ~10 % faster | you want max throughput and only need encryption |
+| `unsafe-raw` | none | none | cleartext length-framed; no salt/tag | **only** inside an already-secure network (intranet / nested tunnel) |
+
+Set it with the `mode` config key **or** the `--mode` startup flag (the flag
+overrides the file) on both `snell-server` and `snell-client`. The full
+byte-level wire spec for each mode is in
+[`docs/snell-v6b3-mode.md`](docs/snell-v6b3-mode.md).
+
+> **Compatibility note:** the `default` mode is byte-identical across
+> b2/b3/b4/rc/rc2/v6.0.0, so a v6 client and a b3/b4/rc/rc2/**v6.0.0** `default` server
+> interoperate with no config change — verified live against the official
+> **rc2** server (TCP HTTPS + UDP-over-TCP, loopback and cross-host), including a
+> handshake identical on the wire to b2. b4/rc/rc2 are binary-only / bug-fix
+> releases (deps refresh, UPX removed, a UDP-forwarding truncation fix, and the
+> rc2 disabled-family error message) and change nothing on the wire.
 
 ## Install
 
@@ -127,84 +244,103 @@ go install github.com/missuo/opensnell/cmd/snell-client@latest
 ## Server configuration
 
 `snell-server.conf` — pass via `-c <path>`. All keys live under the
-`[snell-server]` section.
+`[snell-server]` section. The wire version is chosen by the **`--v6` startup
+flag** (which runs the latest v6 release, v6.0.0), not the config file.
+
+### Minimal config (works for both v5 and v6)
+
+```ini
+[snell-server]
+listen = 0.0.0.0:2333
+psk = your-shared-secret
+```
+
+Run it as v5 (default) or v6 (`--v6`) — see [Run](#run) below. This is the only
+config most deployments need.
+
+### All parameters
+
+Each key is tagged with the wire(s) it applies to. **A key meant for the other
+wire is ignored with a warning** (the server still starts and runs), so a single
+config can be shared across versions. Tags: `[both]` = v4/v5 + v6, `[v5]` =
+v4/v5 only, `[v6]` = v6 only.
 
 ```ini
 [snell-server]
 
-; Bind address(es). Required. Set to 0.0.0.0:<port> to accept from
-; anywhere, or 127.0.0.1:<port> when fronted by another reverse proxy.
-; When `quic = true` (default) the server also listens for UDP on the
-; same port for QUIC proxy mode, so make sure both TCP/<port> and
-; UDP/<port> are open in any firewall in front of the host.
+; [both] Required. Bind address(es). 0.0.0.0:<port> for any source, or
+; 127.0.0.1:<port> behind a reverse proxy. Use [::]:<port> for dual-stack.
+; Separate several addresses with commas, e.g. 0.0.0.0:2333,[::]:2333.
 listen = 0.0.0.0:2333
 
-; Pre-shared key. Required. Treated as a raw UTF-8 string (NOT base64
-; decoded) — keep this exactly as configured on the client side.
+; [both] Required. Pre-shared key, raw UTF-8 (NOT base64), must match the client.
+; On v6 it must be 12–255 bytes (the server refuses to start otherwise).
 psk = your-shared-secret
 
-; Obfuscation layer wrapping the snell stream. Optional, default off.
-;   off  — no obfuscation (recommended; the v4/v5 frame format already
-;          uses per-frame padding for traffic-shape obfuscation)
-;   http — fake HTTP/1.1 Upgrade handshake
-;   tls  — fake TLS ClientHello/ServerHello handshake
+; [v6] Encryption mode. Default `default`. MUST match the client. Also
+; settable via the --mode flag (flag overrides this key).
+;   default     — obfuscation + AES (the shaped b2→v6.0.0 wire)
+;   unshaped    — AES only, no obfuscation (~10% faster, "looks random")
+;   unsafe-raw  — no encryption and no obfuscation, cleartext-framed;
+;                 ONLY for already-secure networks (intranet / nested tunnel)
+mode = default
+
+; [v5] Obfuscation layer: off | http | tls. Default off. v6 has its own
+; built-in shaping and removed this layer (ignored with a warning on v6).
 obfs = off
 
-; Accept UDP-over-TCP from clients (snell's own datagram-in-stream
-; protocol; distinct from QUIC mode below). Optional, default true.
+; [both] Accept UDP-over-TCP from clients (snell's datagram-in-stream). Default true.
 udp = true
 
-; QUIC proxy mode (v5). Optional, default true. When enabled, the
-; server additionally listens on UDP/<port> from `listen` and accepts
-; snell-encrypted envelopes that wrap a QUIC Initial packet; once the
-; (src_ip, src_port) → upstream mapping is established, all subsequent
-; UDP packets are forwarded as raw QUIC in both directions. Required
-; for HTTP/3 acceleration with Surge clients that have `block-quic=off`.
+; [v5] QUIC proxy mode. Default true. Listens on UDP/<port> and forwards
+; snell-wrapped QUIC for HTTP/3 acceleration with Surge (`block-quic=off`).
+; v6 has no QUIC envelope, so this is ignored (no UDP listener) on v6.
 quic = true
 
-; Outbound interface binding. Optional, default empty (use the host's
-; default routing). When set, all upstream sockets (TCP dials and
-; UDP-over-TCP listeners and QUIC upstream dials) are pinned to this
-; interface via SO_BINDTODEVICE on Linux or IP_BOUND_IF on macOS.
-; Other platforms reject this at dial time.
+; [both] Bind all outbound sockets to this interface (SO_BINDTODEVICE on
+; Linux, IP_BOUND_IF on macOS). Default empty (host default routing).
 egress-interface =
 
-; Whether outbound dials may use IPv6 destinations. Optional, default
-; true (matching the official Surge snell-server's `ipv6 = true`).
-; When false, the dialer is constrained to "tcp4" / "udp4" — Go's
-; resolver only considers A records and AAAA lookups are skipped.
-; Useful on hosts whose IPv6 path is broken or slow. Only affects
-; outbound; what addresses the server LISTENS on is still controlled
-; by `listen` (write `[::]:2333` for v6 dual-stack inbound).
+; [both] Outbound DNS-result IP preference (v6's canonical key; alias
+; `ipv-preference`). Controls whether upstream dials prefer/restrict IPv4 vs
+; IPv6. Values: default | prefer-ipv4 | prefer-ipv6 | ipv4-only | ipv6-only.
+; The official server's aliases are also accepted: first-result = default,
+; ipv4-preferred = prefer-ipv4, ipv6-preferred = prefer-ipv6,
+; only-ipv4 = ipv4-only, only-ipv6 = ipv6-only.
+; `prefer-ipv4` / `prefer-ipv6` try the preferred family first and fall back to
+; the other; `ipv4-only` / `ipv6-only` restrict to one family, and a client
+; targeting an IP literal of the disabled family is rejected with a clear
+; "IPvN target is disabled by server configuration" error (snell-server
+; v6.0.0rc2). `default` lets the resolver decide.
+dns-ip-preference = default
+
+; [both] Deprecated boolean alias of `dns-ip-preference`, kept for v5-era
+; compatibility: false => ipv4-only, true => default. If both are set,
+; `dns-ip-preference` wins. Only affects outbound; inbound is set by `listen`.
 ipv6 = true
 
-; Comma-separated list of upstream DNS servers used to resolve
-; client-requested hostnames. Optional, default empty (use the host's
-; system resolver via /etc/resolv.conf). Each entry is an IP literal
-; (v4 or v6) with an optional `:port` suffix; if no port is given, 53
-; is assumed. Servers are tried in order on each lookup. Matches the
-; official Surge snell-server `dns = …` directive added in v4.1.0.
-; Each configured server is logged at startup as
-;   level=INFO msg="effective DNS" server=<addr>
+; [both] Comma-separated upstream DNS servers for resolving requested
+; hostnames. Default empty (system resolver). Each is an IP with optional :port.
 dns =
 
-; TCP Fast Open (RFC 7413). Optional, default false. When enabled,
-; both the inbound TCP listener and outbound upstream TCP dials get
-; TFO setsockopt, allowing the snell client's first data write to
-; ride along in the SYN packet — saving one RTT per fresh TCP
-; connection. Linux only (uses TCP_FASTOPEN / TCP_FASTOPEN_CONNECT).
-; Requires the kernel sysctl `net.ipv4.tcp_fastopen` to have bit 1
-; set for server (run `sysctl -w net.ipv4.tcp_fastopen=3`). On other
-; platforms this option is a silent no-op.
+; [both] TCP Fast Open (RFC 7413), Linux only. Default false. Saves one RTT
+; per fresh TCP. Needs `sysctl -w net.ipv4.tcp_fastopen=3`. No-op elsewhere.
 tfo = false
 ```
 
-Run:
+### Run
 
 ```sh
-./snell-server -c snell-server.conf       # info level logs
-./snell-server -c snell-server.conf -v    # debug level logs
+./snell-server -c snell-server.conf            # v5 (default), info logs
+./snell-server -c snell-server.conf -v         # v5, debug logs
+./snell-server -c snell-server.conf --v6       # v6 (latest release, v6.0.0)
+./snell-server -c snell-server.conf --v6 --mode unshaped   # v6 (latest, v6.0.0) unshaped mode
 ```
+
+v6 is strictly opt-in via `--v6` (no config key); without it the server speaks
+v5. `--v6` always runs the latest v6 release (v6.0.0) — see
+[Protocol versions](#protocol-versions). `--mode` applies on the v6 wire and
+must match the client.
 
 A minimal systemd unit might look like:
 
@@ -230,55 +366,87 @@ For QUIC/HTTP-3 use Surge as the front-end — this client is for tools
 that already speak SOCKS5 (`curl --socks5-hostname`, browser proxy
 settings, application SOCKS5 hooks, etc.).
 
+### Minimal config (works for both v5 and v6)
+
+```ini
+[snell-client]
+listen = 127.0.0.1:1080
+server = your-server.example.com:2333
+psk = your-shared-secret
+version = v5          ; or v6 for the Snell v6 wire
+```
+
+### All parameters
+
+Same convention as the server: each key is tagged `[both]`, `[v5]` (v4/v5 only),
+or `[v6]` (v6 only), and **a key for the other wire is ignored with a warning**.
+
 ```ini
 [snell-client]
 
-; Local SOCKS5 listener. Required. Bind to 127.0.0.1 unless you really
+; [both] Required. Local SOCKS5 listener. Bind to 127.0.0.1 unless you really
 ; mean to expose the proxy to the LAN.
 listen = 127.0.0.1:1080
 
-; Remote snell server, host:port. Required.
+; [both] Required. Remote snell server, host:port.
 server = your-server.example.com:2333
 
-; Pre-shared key, must match the server's `psk` byte-for-byte.
+; [both] Required. Pre-shared key, must match the server's `psk` byte-for-byte.
 psk = your-shared-secret
 
-; Snell protocol version this client claims to be. Optional, default v5.
+; [both] Wire this client speaks. Default v5. Must match the server.
 ;   v4 — explicit v4 client
-;   v5 — explicit v5 client (recommended)
-; v4 and v5 share the same TCP wire format, so this is informational
-; today (logged at startup). The Surge v5 server is documented as
-; backward-compatible with v4 clients.
+;   v5 — explicit v5 client (v4 and v5 share one TCP wire, so this is informational)
+;   v6 — Snell v6 (always the latest release, v6.0.0); pair with `mode` below
+; (Old v6b1 / v6b2 values are accepted but deprecated — they run the latest v6.)
 version = v5
 
-; Obfuscation layer. Optional, default off. Must match the server's
-; setting. Valid values: off | http | tls.
+; [v6] Encryption mode. Default `default`. MUST match the server. Also settable
+; via --mode (flag overrides this key).
+;   default     — obfuscation + AES (the shaped b2→v6.0.0 wire)
+;   unshaped    — AES only, no obfuscation (~10% faster)
+;   unsafe-raw  — no encryption and no obfuscation (secure networks only)
+mode = default
+
+; [v5] Obfuscation layer: off | http | tls. Default off. Must match the server.
+; v6 removed this layer (built-in shaping replaces it) — ignored with a warning on v6.
 obfs = off
 
-; Host header / SNI used by the http/tls obfs layer. Optional, default
-; is to reuse the server hostname.
+; [v5] Host header / SNI for the http/tls obfs layer. Default: the server hostname.
 obfs-host = bing.com
 
-; Reuse upstream TCP connections across multiple SOCKS5 requests
-; (snell's `CommandConnectV2`). Optional, default false. Recommended on
-; for short HTTP requests; the pool caps each TCP at 2 sessions to
-; match the real Surge server's behavior and drains the server's
-; half-close zero chunk before putting a connection back so the next
-; reuse starts on a clean frame boundary.
+; [both] Reuse upstream TCP across SOCKS5 requests (snell's CommandConnectV2).
+; Default false. Recommended on for short HTTP requests.
 reuse = true
 
-; TCP Fast Open on outbound dials to the snell server. Optional,
-; default false. Linux only — see the server-side `tfo` notes above
-; for the kernel sysctl requirements.
+; [both] TCP Fast Open on outbound dials. Default false. Linux only — see the
+; server-side `tfo` notes for the kernel sysctl requirement.
 tfo = false
+
+; [both] SOCKS5 username/password authentication (RFC 1929) on the local
+; listener. Leave BOTH empty (the default) for an unauthenticated listener —
+; fine when bound to 127.0.0.1. Set BOTH to require credentials, which you
+; want whenever `listen` is a non-loopback address or reached through a NAT
+; port-forward. Setting only one is a config error. Credentials are compared
+; in constant time; the password is a plain shared secret (no `@`-suffix or
+; other in-band syntax is interpreted). SOCKS5 does not authenticate UDP
+; datagrams, so a UDP ASSOCIATE relay is bound to the address the client
+; reached the listener on and only serves that client's source address.
+username =
+password =
 ```
 
-Run:
+### Run
 
 ```sh
-./snell-client -c snell-client.conf       # info level logs
-./snell-client -c snell-client.conf -v    # debug level logs
+./snell-client -c snell-client.conf            # info level logs
+./snell-client -c snell-client.conf -v         # debug level logs
+./snell-client -c snell-client.conf --mode unshaped   # override the config `mode`
 ```
+
+The `version` (`v4` / `v5` / `v6`) and `mode` are normally set in the config
+file; `--mode` is an optional override. Both must match the server — see
+[Protocol versions](#protocol-versions).
 
 ### Example end-to-end smoke test
 
@@ -456,6 +624,278 @@ and is **indistinguishable in latency**. The bufio fix is `+9/−1`
 lines in `components/snell/v4.go` — a useful reminder that profiling
 the read path (and not just application logic) is where most of the
 gap to a native C/libuv implementation lives.
+
+### v6: where the comparison flips
+
+Snell v6 adds a mandatory, **CPU-heavy per-frame shaping layer** (a
+BLAKE2b padding keystream — ~22 hashes for a ~700 B pad — plus a
+padding↔ciphertext swap, on top of AES-GCM). To isolate what that costs,
+we benchmarked **v5 and v6 side by side on the same two co-located hosts**
+(1.2 ms RTT): one host runs all four servers (official + OpenSnell, in v5
+and v6), the other runs OpenSnell clients pointed at each, fetching a
+local 10 MB file through SOCKS5. Three rounds, 8/8 full downloads each.
+
+| Concurrent throughput | v5 official | v5 OpenSnell | v6 official | v6 OpenSnell |
+| --------------------- | ----------: | -----------: | ----------: | -----------: |
+| N = 2                 |   48.4 MB/s |    47.5 MB/s |   25.4 MB/s |    46.8 MB/s |
+| N = 4                 |   49.4 MB/s |    49.2 MB/s |   27.1 MB/s |    51.2 MB/s |
+| **N = 8**             | **50.5 MB/s** | **50.9 MB/s** | **27.1 MB/s** | **49.5 MB/s** |
+| Latency median (tiny) |     3.76 ms |      4.17 ms |     3.15 ms |      2.93 ms |
+
+**In v5 all four numbers collapse onto the same ~50 MB/s ceiling** — v5
+has no shaping, so both implementations are link-bound and identical.
+Turning on v6 is what separates them: the official `snell-v6`
+(**v6.0.0b1**) **pegs 100 % of one core** (it is single-threaded libuv,
+now CPU-bound on the shaping) and **halves to ~27 MB/s**, flat across
+N = 2/4/8. OpenSnell's Go server spreads connections across all cores,
+**absorbs the same shaping cost, and stays at the ~50 MB/s v5 ceiling**.
+Single-stream latency is RTT-bound (~3–4 ms) and indistinguishable across
+all four. (Beta 2 fixes exactly this single-core bottleneck — see below.)
+
+**Caveat:** this is a multi-core result, and the v6 win comes entirely
+from Go's scheduler spreading the heavier per-frame crypto across cores.
+On a single-core host both servers would be CPU-bound on the same one
+core, and the official's hand-tuned C would likely edge back ahead — so
+read this as "OpenSnell scales v6 across cores," not "OpenSnell's crypto
+is faster per core."
+
+OpenSnell emits the **exact** official v6 padding (length, deterministic
+keystream content, and the block/periodic swap, all closed-form from the
+PSK — see `docs/snell-v6-wire.md` and `components/snell/v6_shape.go`), so
+its wire is byte-indistinguishable from the official server and is
+accepted by the unmodified `snell-server v6.0.0b1`.
+
+### v6.0.0b2: the official server fixes the single-core bottleneck
+
+Beta 2 (Jun 2026) addresses exactly the b1 problems above. Reverse-engineering
+the binary (see `docs/snell-v6b2-derivation.md`) shows three changes, none of
+which touch the v4/v5 *inner* protocol or the AES-128-GCM / Argon2id crypto:
+
+1. **Static linking** — b1 dynamically needed `libsodium`, OpenSSL `libcrypto`,
+   `libuv`, and `c-ares` (the "extra dependencies"); b2 bundles them in
+   (137 KB → 2.8 MB), so it runs out of the box.
+2. **The profile PRF was swapped from keyed-BLAKE2b to a fast integer hash**
+   (wyhash + splitmix64) — removing b1's per-frame BLAKE2b cost center.
+3. **Multi-core** — libuv 1.33 → 1.48 (io_uring), multiple event-loop workers
+   bound with `SO_REUSEPORT` and pinned across cores.
+
+**⚠️ b2 is wire-incompatible with b1** — the swapped PRF changes every
+PSK-derived value. The b2 wire is what `--v6` / `version = v6` now speak (b3
+keeps it byte-identical and only adds `mode`), so b1 and the explicit b2 selector
+are no longer exposed by the binary (their derivation code stays for
+reference/tests; see [Protocol versions](#protocol-versions)). Validated
+end-to-end against the unmodified `snell-server v6.0.0b2` (a 200 KB echo
+round-trips byte-exact through it).
+
+Benchmarked all five servers on two co-located hosts (server = 4 cores, client =
+2 cores, same datacenter, ~3 ms RTT), OpenSnell client driving each.
+
+**Realistic (network-bound at ~52 MB/s), N = 8 concurrent:**
+
+|              | official v5 | official **b1** | official **b2** | OpenSnell v5 | OpenSnell v6 (b2) |
+| ------------ | ----------: | --------------: | --------------: | -----------: | ----------------: |
+| Throughput   |   52.6 MB/s | **29.8 MB/s**   |       51.0 MB/s |    52.6 MB/s |          50.9 MB/s |
+| Server CPU   |       6 %   | **62 % (1 core)** |         10 % |       18 %   |        **9 %**     |
+| Peak RSS     |      10 MB  |          17 MB  |          11 MB |       15 MB  |            13 MB  |
+
+b1 is the only server that fails to reach the ~52 MB/s link ceiling — it tops out
+at ~30 MB/s burning a single core. b2 reaches the ceiling at **~10 % CPU**, and
+OpenSnell's v6 server now matches it at **9 %** (down from 22 % before the
+allocation-free hot-path rework).
+
+**Localhost ceiling (network removed, server pinned to 2 cores, single client
+core driving):**
+
+|             | official **b1** | official **b2** | OpenSnell v6 (b2) | official v5 |
+| ----------- | --------------: | --------------: | ----------------: | ----------: |
+| Throughput  | **~48 MB/s**    |       ~465 MB/s |         ~560 MB/s |   ~530 MB/s |
+| Server CPU  | **~99 % of 1 core** |       ~90 % |            ~80 %  |       ~50 % |
+| Peak RSS    |          15 MB  |          13 MB  |             14 MB |     12 MB   |
+
+Throughput is **client-bound** here (one client core saturates first, so all of
+b2 / v6 / v5 land at the same rig ceiling); the meaningful per-server metric is
+**server CPU**. b1 is the exception — it is single-core-saturated at ~48 MB/s and
+never reaches the ceiling no matter how many cores it has.
+
+**The headline:** with the **allocation-free v6 hot path**, OpenSnell's server now
+matches official b2 on both throughput and CPU. The frame writer/reader build each
+frame in one reused per-connection buffer and seal/open the AEAD *in place*, so a
+16 KB frame is no longer allocated-then-copied twice — steady-state allocations
+dropped from ~7 per frame to **0**. Measured back-to-back, that cut OpenSnell's
+server from **~128 % of a core and 25 MB RSS** (earlier build) to **~80 % and
+14 MB** at the same throughput — roughly halving per-byte CPU and bringing it in
+line with the hand-tuned C server. Official v5 stays the leanest (~50 %) because it
+has no per-frame shaping layer at all. Latency is RTT-bound (~3 ms) across all.
+
+For b2, OpenSnell reverses and emits the official padding too — fully, for both
+small and large frames. The salt scatter, header-AAD sizing, the three swap modes
+(including mode 2's keyed per-round phase), the write-target bucket policy
+(including mode 2's per-frame jitter), and the padding-length cap are all byte-exact:
+across 24 PSKs spanning every swap-mode and write-mode, our padLen prediction matches
+the official server's emitted padLen on **every** frame (692/692), and a full HTTP
+fetch interoperates for all 24. OpenSnell's b2 traffic is byte-indistinguishable
+from the official server on the wire. See `docs/snell-v6b2-derivation.md`.
+
+### v6.0.0b3: the `mode` selector (no wire/crypto change)
+
+Beta 3 (Jun 2026) does **not** change the b2 crypto or shaping — its `default`
+mode is byte-identical to b2 (verified live: our b2-profile client interoperates
+with a b3 `default` server unchanged, and the handshake is the same size on the
+wire as b2). b3's contribution is the `mode` knob, which lets you trade
+obfuscation for throughput:
+
+- `default` — the full shaped wire (== b2). GFW-resistant; the normal choice.
+- `unshaped` — strips the salt scatter, header-AAD, and padding/swap, leaving
+  plain AES-128-GCM frames. Surge documents this as **~10 % faster**; "the
+  encrypted traffic appears completely random."
+- `unsafe-raw` — drops encryption entirely (cleartext length-framed). For
+  already-secure networks only.
+
+Both new modes were reverse-engineered and validated live against the official
+`snell-server v6.0.0b3` in all three modes. See `docs/snell-v6b3-mode.md` for
+the byte-level wire spec of each.
+
+### v6.0.0b4: binary-only, wire-identical to b3
+
+Beta 4 (Jun 2026) is a **binary-only** release — its changelog is three items,
+none of which touch the wire: a UDP-forwarding fix (server-internal robustness),
+a dependency-library refresh, and removal of the **UPX** self-extractor (so b4
+ships unpacked, ~2.85 MB, vs b3's UPX-compressed ~1.25 MB — a bonus for future
+reverse-engineering). Crypto, framing, and traffic-shaping are unchanged from
+b2/b3.
+
+Confirmed live against the official b4 server: our v6 client interoperates with
+zero changes — TCP across 24 PSKs with a 300 KB multi-frame echo (24/24), plus
+UDP-over-TCP, where b4's wire-observable behavior is byte-identical to b2 (same
+~7180-byte proxied-datagram cap, same handling beyond it). The UDP-forwarding
+"fix" therefore changed nothing OpenSnell has to adapt to.
+
+### v6.0.0rc / rc2: bug fixes and a clearer error (no wire/crypto change)
+
+The two release candidates keep the b2 wire byte-for-byte. We confirmed this by
+static-analyzing the official Linux binaries directly (unpacked since b4): every
+distinctive b2-profile constant — the 24-byte BLAKE2b seed prefix
+(`8d41a7…77ac`), all seven per-family constants, and the wyhash/splitmix PRF
+magics — appears byte-identical in both `rc` (Jul 21 2026) and `rc2` (Aug 7
+2026), and the whole `rc → rc2` string-table diff is just the build date and the
+new IPv4/IPv6-disabled error messages.
+
+- **rc** fixes a server-internal bug where *the first few UDP packets could be
+  truncated when forwarding starts*. OpenSnell's UDP relay reads one whole snell
+  frame per datagram into a max-payload-sized buffer, so it never had this
+  truncation; nothing to change. Verified with a live DNS-over-UDP round-trip
+  through the official rc2 server (loopback and cross-host).
+- **rc2** adds a clear rejection when a client CONNECTs (or sends a UDP datagram)
+  to an **IP-literal target whose family is disabled** by `dns-ip-preference`.
+  Under `ipv4-only` an IPv6 literal is refused with `IPv6 target is disabled by
+  server configuration`; under `ipv6-only` an IPv4 literal gets the symmetric
+  message — instead of the previous cryptic dial failure. OpenSnell's server now
+  does the same (`components/snell/server.go`), verified to match the official
+  rc2 server's behavior live (it logs `IPv6 target …:80 rejected: IPv6 is
+  disabled by server configuration`; ours logs the equivalent and returns the
+  same client-facing string).
+
+Interop verified live against the official `snell-server v6.0.0rc2`: our v6
+client completes real HTTPS and UDP-over-TCP fetches through it on both loopback
+and cross-host, and our server reproduces the rc2 disabled-family rejection.
+`--v6` / `version = v6` reported `v6.0.0rc2` until the final release.
+
+### v6.0.0: the final release (rc2 promoted unchanged)
+
+The final **v6.0.0** download (`snell-server-v6.0.0-*.zip`) is byte-for-byte
+the rc2 binary (identical sha256, build *Aug 7 2026*), so the wire and the rc2
+behavior above carry over unchanged. Re-verified against it in all three
+`mode`s: TCP (16 PSKs per mode, 600 KB multi-frame download, with and without
+reuse), UDP-over-TCP, and padding lengths for every server frame (1325/1325
+matched our model). Also re-tested across the public Internet (Seattle server ↔
+Los Angeles client, 20 MB down / 3 MB up plus UDP per mode).
+
+Two config behaviors of that binary were not covered by the rc2 alignment.
+OpenSnell now matches both:
+
+- **Multi-address `listen`**: `listen = 0.0.0.0:7177,[::]:7177` binds every
+  comma-separated address. With more than one address, IPv4 and IPv6 literals
+  bind to their own family, so the same port on `0.0.0.0` and `[::]` works.
+- **PSK length**: on the v6 wire the server rejects a `psk` shorter than 12
+  or longer than 255 bytes, like the official one. v5 is unaffected.
+
+`--v6` / `version = v6` now reports `v6.0.0`.
+
+### v6.0.0: interop hardening (differential audit vs the official binary)
+
+A later differential audit — OpenSnell and the official `snell-server v6.0.0`
+run side by side, probed with a frame-level client and a live Surge v6 client —
+found and fixed these behaviors so OpenSnell matches the official binary:
+
+- **Padded half-close (`default` mode).** The official server *and* the Surge
+  client pad the zero-chunk half-close frame: `[header-AAD][sealed header
+  padLen=N, payLen=0][N padding bytes]`, with no sealed payload and only the
+  header consuming a nonce. OpenSnell's reader previously rejected a zero chunk
+  that carried padding, which **silently broke reuse**: an OpenSnell client
+  never actually reused a connection to the official server, and the OpenSnell
+  server dropped a Surge `reuse=true` connection after the first request
+  ("Read stream EOF"). The reader now consumes that padding, and the writer
+  now **emits** it. Its length uses the data-frame shaping model without the
+  payload tag, which matched the official `padLen` on most captured half-close
+  frames; small half-close frames can still differ (the same small-frame gap the
+  data-frame model has). Interop does not depend on it. `unshaped` /
+  `unsafe-raw` half-close frames are unpadded, as before.
+  **Upgrade both ends together:** an OpenSnell build from before this change
+  rejects the padded half-close frame ("snell v6 zero chunk with padding"), so
+  an old OpenSnell client against a new OpenSnell server (or the reverse) turns
+  every half-close into an error and breaks reuse. Official server and Surge
+  clients are unaffected.
+- **Client reuse actually reuses.** The SOCKS relay reads each response to EOF,
+  which consumes the server's zero chunk. The pooled connection's `Close` then
+  waited for a *second* zero chunk, timed out after 500 ms and dropped the
+  connection, so `reuse = true` never reused anything and added 500 ms to every
+  request. It now remembers that the zero chunk was seen. On v6 the pool no
+  longer caps a connection at two sessions (that cap mirrors the v5.0.1 server):
+  the official v6.0.0 server served 5/5 sessions on one connection, with the
+  frame index and chunk ramp carrying across sessions exactly as OpenSnell's.
+- **Idle timeouts.** A connection that does not complete a valid request is
+  dropped after 10 s, matching the official server's idle-handshake close
+  (previously such a connection was held open indefinitely). A reuse-mode
+  connection that sits idle between sessions is dropped after 3 minutes, the
+  official server's value (measured: 180 s).
+- **`dns-ip-preference` aliases.** `first-result`, `ipv4-preferred`,
+  `ipv6-preferred`, `only-ipv4`, and `only-ipv6` are accepted as the official
+  server spells them (previously silently treated as `default`).
+- **Upstream error codes.** Failures report the official server's compact codes
+  with its short message, instead of the raw errno and Go's verbose error text
+  (all measured live against the official binary): `6` connection refused,
+  `5` connection timed out, `100` DNS Failed, `1` generic and disabled-family.
+  An upstream that accepts and then closes before sending a byte gets `255`
+  "end of file" for a clean close (`101` "Remote EOF" on a reuse session) and
+  `4` "connection reset by peer" for an RST (previously reported as an
+  established, empty tunnel).
+- **Upstream connect timeout.** There is no application-level connect timeout
+  any more (it was 5 s and answered `1`): like the official server, a
+  black-holed target waits for the kernel (about 130 s of SYN retries on Linux)
+  and then gets `5`. `ServerConfig.DialTimeout` still sets one explicitly.
+- **Frame sizing (solved).** The streaming writer now replays the official
+  v6.0.0 `chunk-*` policy exactly — `chunk-initial` ramp start, per-frame
+  `chunk-step` increments clamped to `chunk-max`, the frame-0 `chunk-first`
+  clamp, `chunk-bucket` picks in mode 1, and mode-2 jitter — all validated
+  live against the official server across every chunk mode (zero per-frame
+  violations, and the PSK-derived scalars match GDB dumps of the official
+  binary's profile struct field-for-field), plus the extra ramp step after a
+  multi-frame write, the ramp step the zero chunk takes, and the official
+  256 KiB upstream read batch. A live
+  differential against the official server is frame-for-frame identical in
+  `(payLen, padLen)` on every controlled write sequence. See
+  `docs/snell-v6-wire.md`.
+
+One deliberate difference remains: `listen = 0.0.0.0:<port>` with a single
+address keeps Go's dual-stack bind, where the official server binds IPv4 only.
+The bind family is not visible on the wire, and narrowing it would silently drop
+IPv6 clients of existing deployments after an upgrade.
+
+`--license` prints the GPLv3 notice. `--wizard` and `--systemd` socket
+activation are intentionally not implemented (the bundled `install.sh` generates
+the config, and the shipped systemd unit uses `Type=simple`). A standalone
+`PING` command is answered with a pong (the official closes the connection); the
+reply is harmless and more compatible with mihomo-style health checks.
 
 ## Interop with the real Surge `snell-server`
 

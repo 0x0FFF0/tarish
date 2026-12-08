@@ -90,6 +90,19 @@ tarish proxy test
 tarish proxy disable
 ```
 
+In local mode, `tarish proxy local-nodes --stdin < nodes.conf` replaces the
+supplemental local node list and keeps the configured subscription. The list can
+contain Surge or mihomo definitions. Local nodes support v4/v5/v6 TCP and stay
+eligible when a subscription expires. Snell v6 uses default encryption mode.
+TCP Fast Open and Snell connection reuse remain disabled.
+
+To route the agent's HTTPS reports, configuration polls and acknowledgements
+through the same effective node list, run `tarish server proxy enable`.
+`tarish server proxy test` checks the read-only agent API and prints the selected
+route. When the Snell TLS connection cannot be established within its dial budget,
+the agent tries the direct route. Use `tarish server proxy disable` to select the
+direct route for all agent traffic.
+
 `status` and `test` print node IDs, counts, cache age, and route state
 (`proxied`, `direct-fallback`, `waiting`, `disabled`). They never print
 node names, addresses, PSKs, or the subscription URL.

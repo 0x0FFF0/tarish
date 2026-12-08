@@ -106,6 +106,10 @@ type PoolConn struct {
 	closeWriteErr  error
 	closeOnce      sync.Once
 	closeErr       error
+	// peerDone records that Read already surfaced the server's zero chunk
+	// (the session's half-close). The relay normally reads to that EOF, so
+	// Close must not wait for a second zero chunk that will never come.
+	peerDone bool
 }
 
 // Read converts the snell zero-chunk half-close signal into io.EOF so
@@ -114,6 +118,7 @@ type PoolConn struct {
 func (pc *PoolConn) Read(b []byte) (int, error) {
 	n, err := pc.Snell.Read(b)
 	if errors.Is(err, ErrZeroChunk) {
+		pc.peerDone = true
 		return n, io.EOF
 	}
 	return n, err
@@ -145,7 +150,7 @@ func (pc *PoolConn) Close() error {
 		// draining would surface that stale zero chunk on the next read
 		// and break the next session. Drain until we observe the
 		// server's zero chunk or hit a short timeout; only then put back.
-		if !pc.drainPendingForReuse() {
+		if !pc.peerDone && !pc.drainPendingForReuse() {
 			_ = pc.Snell.Close()
 			return
 		}

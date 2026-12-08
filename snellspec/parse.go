@@ -38,6 +38,15 @@ var mihomoDisplay = map[string]bool{
 }
 
 func ParseDocument(raw []byte, format Format) (*Snapshot, error) {
+	return parseDocument(raw, format, false)
+}
+
+// ParseLocalDocument also accepts v6 nodes for clients with a v6 transport.
+func ParseLocalDocument(raw []byte, format Format) (*Snapshot, error) {
+	return parseDocument(raw, format, true)
+}
+
+func parseDocument(raw []byte, format Format, allowV6 bool) (*Snapshot, error) {
 	if len(raw) > MaxDocumentBytes {
 		return nil, Err("document_too_large")
 	}
@@ -69,9 +78,6 @@ func ParseDocument(raw []byte, format Format) (*Snapshot, error) {
 	if err != nil {
 		return nil, err
 	}
-	if len(nodes) == 0 {
-		return nil, Err("no_compatible_nodes")
-	}
 	if len(nodes) > MaxNodes {
 		return nil, Err("too_many_nodes")
 	}
@@ -79,6 +85,11 @@ func ParseDocument(raw []byte, format Format) (*Snapshot, error) {
 	seen := map[string]string{}
 	out := make([]NodeSpec, 0, len(nodes))
 	for _, n := range nodes {
+		if n.Version == "v6" && !allowV6 {
+			skipped++
+			diags = append(diags, Diagnostic{Code: "unsupported_version"})
+			continue
+		}
 		n = FinalizeNode(n)
 		k := n.TransportKey()
 		if prev, ok := seen[k]; ok {
@@ -89,6 +100,10 @@ func ParseDocument(raw []byte, format Format) (*Snapshot, error) {
 		}
 		seen[k] = n.ID
 		out = append(out, n)
+	}
+
+	if len(out) == 0 {
+		return nil, Err("no_compatible_nodes")
 	}
 
 	return &Snapshot{
@@ -336,6 +351,9 @@ func surgeNode(name string, fields []string) (NodeSpec, error, string) {
 	default:
 		return NodeSpec{}, Err("incompatible_obfs"), "incompatible_obfs"
 	}
+	if ver == "v6" && obfs != "" && obfs != "off" {
+		return NodeSpec{}, Err("incompatible_obfs"), "incompatible_obfs"
+	}
 	if uri := kv["obfs-uri"]; uri != "" && uri != "/" {
 		return NodeSpec{}, Err("unsupported_obfs_uri"), "unsupported_obfs_uri"
 	}
@@ -366,7 +384,7 @@ func normalizeVersion(v string) (string, string) {
 	case "1", "v1", "2", "v2", "3", "v3":
 		return "", "legacy_version"
 	case "6", "v6":
-		return "", "unsupported_version"
+		return "v6", ""
 	default:
 		return "", "unsupported_version"
 	}
@@ -543,6 +561,9 @@ func mihomoNode(m map[string]any) (NodeSpec, string) {
 	obfsMode, obfsHost, obfsURI, code := mihomoObfs(m["obfs-opts"])
 	if code != "" {
 		return NodeSpec{}, code
+	}
+	if ver == "v6" && obfsMode != "" && obfsMode != "off" {
+		return NodeSpec{}, "incompatible_obfs"
 	}
 	_ = m["udp"]
 	_ = m["tfo"]

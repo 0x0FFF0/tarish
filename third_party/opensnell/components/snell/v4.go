@@ -40,6 +40,8 @@ type v4Conn struct {
 	psk []byte
 	r   *v4Reader
 	w   *v4Writer
+
+	wInit sync.Mutex
 }
 
 func newV4Conn(conn net.Conn, psk []byte) *v4Conn {
@@ -66,6 +68,18 @@ func (c *v4Conn) initReader() error {
 	return nil
 }
 
+// ensureWriter initializes the writer exactly once. Write and WritePacketFrame
+// may be called concurrently (net.Conn allows it), so the lazy init must not
+// race; it stays lazy because initWriter derives the session key.
+func (c *v4Conn) ensureWriter() error {
+	c.wInit.Lock()
+	defer c.wInit.Unlock()
+	if c.w != nil {
+		return nil
+	}
+	return c.initWriter()
+}
+
 func (c *v4Conn) initWriter() error {
 	w, err := newV4Writer(c.Conn, c.psk)
 	if err != nil {
@@ -85,10 +99,8 @@ func (c *v4Conn) Read(b []byte) (int, error) {
 }
 
 func (c *v4Conn) Write(b []byte) (int, error) {
-	if c.w == nil {
-		if err := c.initWriter(); err != nil {
-			return 0, err
-		}
+	if err := c.ensureWriter(); err != nil {
+		return 0, err
 	}
 	return c.w.Write(b)
 }
@@ -99,10 +111,8 @@ func (c *v4Conn) WritePacketFrame(b []byte) (int, error) {
 	if len(b) > MaxPayloadLength {
 		return 0, errors.New("snell v4 frame too large")
 	}
-	if c.w == nil {
-		if err := c.initWriter(); err != nil {
-			return 0, err
-		}
+	if err := c.ensureWriter(); err != nil {
+		return 0, err
 	}
 	c.w.mux.Lock()
 	defer c.w.mux.Unlock()
@@ -144,10 +154,8 @@ func (c *v4Conn) WriteTo(w io.Writer) (int64, error) {
 }
 
 func (c *v4Conn) ReadFrom(r io.Reader) (int64, error) {
-	if c.w == nil {
-		if err := c.initWriter(); err != nil {
-			return 0, err
-		}
+	if err := c.ensureWriter(); err != nil {
+		return 0, err
 	}
 	var read int64
 	buf := make([]byte, MaxPayloadLength)

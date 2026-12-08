@@ -18,7 +18,7 @@ func pollSnellLoop(stop <-chan struct{}, serverURL string) {
 	if agentID == "" {
 		return
 	}
-	client := &http.Client{Timeout: 5 * time.Second}
+	client := serverHTTPClient(5 * time.Second)
 	ticker := time.NewTicker(configPollInterval)
 	defer ticker.Stop()
 	for {
@@ -84,7 +84,7 @@ func ackSnell(serverURL, agentID string, version int, ok bool, errCode string) {
 	}
 	req.Header.Set("Content-Type", "application/json")
 	applyServerAuthHeaders(req)
-	client := &http.Client{Timeout: 5 * time.Second}
+	client := serverHTTPClient(5 * time.Second)
 	resp, err := client.Do(req)
 	if err != nil {
 		return

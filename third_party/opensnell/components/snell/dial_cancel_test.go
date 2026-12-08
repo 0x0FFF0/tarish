@@ -234,8 +234,15 @@ func TestWatchEstablishmentCancelStopsWithoutAbandoning(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	stop := watchEstablishmentCancel(ctx, c1)
-	stop()
-	stop() // idempotent
+	if !stop() || stop() {
+		t.Fatal("cancel handler did not stop exactly once")
+	}
 	cancel()
-	time.Sleep(30 * time.Millisecond)
+	if err := c1.SetWriteDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	go func() { _, _ = io.Copy(io.Discard, c2) }()
+	if _, err := c1.Write([]byte("still-open")); err != nil {
+		t.Fatal(err)
+	}
 }
